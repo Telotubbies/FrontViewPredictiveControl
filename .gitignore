@@ -32,6 +32,7 @@ debug_output_*/
 _
 _fix
 _*.py
+!__init__.py
 src/te
 src/telemetry/in
 src/telemetry/influx
