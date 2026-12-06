@@ -125,3 +125,10 @@ mlruns/
 *.bag
 *.mp4
 *.avi
+
+# Run outputs / local artifacts
+runs/
+metrics_output/
+__pycache__/
+*.engine
+*.pt
