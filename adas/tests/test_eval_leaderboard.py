@@ -136,3 +136,12 @@ def test_cam_drop_every_must_exceed_burst():
         with pytest.raises(ValueError):
             run_carla.LoopConfig(cam_drop_every=n)
     run_carla.LoopConfig(cam_drop_every=run_carla.CAM_DROP_BURST + 1)
+
+
+def test_config_r_is_sensor_only_and_f_is_not():
+    from pathlib import Path
+    route = {"town": "Town01_Opt", "spawn": 42, "length_m": 900.0}
+    r = lb.run_cmd(route, "R", Path("o"), "h", 1)
+    assert "--sensor-only" in r and "--ai-model" not in r
+    assert "--sensor-only" not in lb.run_cmd(route, "F", Path("o"), "h", 1)
+    assert "--sensor-only" not in lb.run_cmd(route, "A", Path("o"), "h", 1)

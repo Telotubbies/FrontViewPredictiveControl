@@ -77,3 +77,19 @@ def test_safe_stop_recovery_timer_restarts_on_fault():
     for h in seq:
         st, _, _, mem = _sup(cfg, h, mem)
     assert st is SupState.SAFE_STOP
+
+
+def test_lane_kappa_max_flag_accepts_tight_corner():
+    from adas.carla_bridge.run_carla import parse_args, with_extra_flags
+    from adas.core.types import LaneEstimate
+    from adas.safety.monitors import lane_plausible
+    import inspect
+    lane_kw = {f: 0.0 for f in ("e_y", "e_psi", "kappa", "width", "confidence")}
+    params = inspect.signature(LaneEstimate).parameters
+    lane = LaneEstimate(**{k: v for k, v in dict(lane_kw, kappa=0.149, width=3.5, confidence=1.0,
+                                                 t_meas=0.0, valid=True).items() if k in params})
+    base = StackConfig()
+    assert not lane_plausible(lane, base.monitors)
+    on = with_extra_flags(base, parse_args(["--lane-kappa-max", "0.25"]))
+    assert lane_plausible(lane, on.monitors)
+    assert with_extra_flags(base, parse_args([])) == base

@@ -177,6 +177,7 @@ class LoopConfig:
     can_drop_every: int = 0
     imm_tracker: bool = False            # opt-in IMM tracker in the twin hook
     object_source: str = "truth"         # "truth" | "ai": tracked AI detections drive the stack
+    sensor_only: bool = False            # config R: GNSS/IMU/wheel/camera/LiDAR/radar + HD map only
     cam_drop_every: int = 0              # AI camera fault: blank CAM_DROP_BURST ticks every N (0 = off)
 
     def __post_init__(self) -> None:
@@ -420,6 +421,25 @@ def _drive(sess: CarlaSession, world: CarlaWorld, path: Path, setup: StackSetup,
     return "time"
 
 
+def _drive_sensor_only(sess, world, path, setup, cfg, run_log, start):
+    """Config R loop (adas/carla_bridge/sensor_only.py); owns and closes its sensor rig."""
+    from adas.carla_bridge import sensor_only as so
+    # loc stays "gt": the station comes from the sensor EKF (obs.truth is ESTIMATED here); the
+    # stack's own Frenet EKF/M9 needs landmarks that only synthetic poles provide (leak L19).
+    stack = replace(run_stack(cfg), measure_compute=False)
+    rig = so.SensorOnlyRig(sess, SensorConfig(dt=cfg.dt))
+    try:
+        eye = LaneEye(rig, cfg.stack.p)
+        heads = so.light_heads(sess.map, route_lights(path, start, walk=cfg.path_ds)) \
+            if cfg.lights else {}
+        oracle = so.TruthOracle(sess, world, path, cfg.stack.p)
+        return so.drive(sess, world, path, setup, stack, cfg, run_log, rig, eye, oracle, heads)
+    finally:
+        errs = rig.close()
+        if errs:
+            log_.warning("sensor-only rig cleanup: %s", "; ".join(errs))
+
+
 def _as_col(values: list) -> np.ndarray:
     """Numeric when possible, else the natural dtype (str -> unicode, ragged -> object)."""
     try:
@@ -513,9 +533,13 @@ def run(host: str = "127.0.0.1", port: int = 2000, map_name: str | None = "Town0
             from adas.viz.live_link import start_live  # needs Pillow, only for --live
             session = start_live(sess, live, path, cfg.dt, eye.rig if eye else None,
                                 fsd=os.environ.get("FVPC_FSD") == "1")  # opt-in FSD layers
+        sensor_state = None
         try:
-            end = _drive(sess, world, path, setup, run_stack(cfg), cfg, run_log,
-                         session, eye, light_eye)
+            if cfg.sensor_only:
+                end, sensor_state = _drive_sensor_only(sess, world, path, setup, cfg, run_log, start)
+            else:
+                end = _drive(sess, world, path, setup, run_stack(cfg), cfg, run_log,
+                             session, eye, light_eye)
         finally:                                    # rig/sender first, then the VRU, then the session
             if session is not None:
                 session.close()
@@ -533,6 +557,9 @@ def run(host: str = "127.0.0.1", port: int = 2000, map_name: str | None = "Town0
     if errors:
         log_.warning("CARLA cleanup: %s", "; ".join(errors))
     cols = _run_columns(run_log, vru, end, cfg, eye, light_eye)
+    if cfg.sensor_only and sensor_state is not None:
+        for name, vals in sensor_state.extra.items():
+            cols[f"so_{name}"] = _as_col(vals[:len(cols["t"])])
     if rerun is not None and path is not None:
         write_rerun(cols, path, rerun)
     return cols
@@ -690,6 +717,12 @@ def add_stack_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--safe-stop-recover", type=float, default=0.0, metavar="S",
                         help="auto-reset SAFE_STOP -> STANDBY after S s of continuous health "
                              "(off by default; 3.0 proposed)")
+    parser.add_argument("--lane-kappa-max", type=float, default=None, metavar="K",
+                        help="M3 lane plausibility |kappa| bound [1/m] (default 0.1; Town01 has "
+                             "real 0.15 corners that the default rejects as implausible)")
+    parser.add_argument("--sensor-only", action="store_true",
+                        help="config R: no simulator truth in the loop (GNSS+IMU+wheel EKF, lane "
+                             "camera, LiDAR+radar objects, camera traffic lights, HD-map path)")
     parser.add_argument("--lattice", action="store_true",
                         help="Frenet lattice planner: speed cap + evasive lateral offset")
     parser.add_argument("--perception-health", action="store_true",
@@ -716,6 +749,14 @@ def with_stack_flags(stack: StackConfig, j_kappa_cap: float | None,
     if j_kappa_cap is not None:
         stack = replace(stack, speed_planner=replace(stack.speed_planner, j_kappa_cap=j_kappa_cap))
     return replace(stack, vru_caution=True) if vru_caution else stack
+
+
+def with_extra_flags(stack: StackConfig, args: argparse.Namespace) -> StackConfig:
+    """Opt-in stack flags added after with_stack_flags (getattr: missing = off)."""
+    k = getattr(args, "lane_kappa_max", None)
+    if k is not None:
+        stack = replace(stack, monitors=replace(stack.monitors, kappa_max=k))
+    return stack
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -788,11 +829,12 @@ def main(argv: list[str] | None = None) -> int:
                   twin=args.twin, ai_backend=args.ai_backend, ai_model=args.ai_model,
                   can_drop_every=args.can_drop_every, imm_tracker=args.imm_tracker,
                   object_source=args.object_source, cam_drop_every=args.cam_drop_every,
-                  path_length=args.path_length,
-                  stack=with_stack_flags(StackConfig(), args.j_kappa_cap, args.vru_caution,
-                                         args.lattice, args.perception_health,
-                                         args.caution_after_cap, args.safe_stop_recover,
-                                         args.acc_auto_resume))
+                  path_length=args.path_length, sensor_only=args.sensor_only,
+                  stack=with_extra_flags(
+                      with_stack_flags(StackConfig(), args.j_kappa_cap, args.vru_caution,
+                                       args.lattice, args.perception_health,
+                                       args.caution_after_cap, args.safe_stop_recover,
+                                       args.acc_auto_resume), args))
     out = FsPath(args.out) if args.out else _default_out_dir()
     rrd = None if args.rerun is None else (out / "run.rrd" if args.rerun is True
                                            else FsPath(args.rerun))

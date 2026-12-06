@@ -37,6 +37,12 @@ CONFIGS = {
     "B": ["--twin", "--camera", "shadow", "--object-source", "ai", "--imm-tracker"],
     "C": ["--twin", "--camera", "shadow", "--object-source", "ai", "--imm-tracker",
           "--can-drop-every", "7", "--cam-drop-every", "100"],
+    # F = A + the opt-in fixes that exist so far (truth-assisted perception, like A).
+    "F": ["--caution-after-cap", "--safe-stop-recover", "3.0", "--acc-auto-resume",
+          "--lane-kappa-max", "0.25"],
+    # R = real car: GNSS/IMU/wheel speed/camera/LiDAR/radar + HD map only, no simulator truth.
+    "R": ["--sensor-only", "--caution-after-cap", "--safe-stop-recover", "3.0",
+          "--acc-auto-resume", "--lane-kappa-max", "0.25"],
 }
 COMMON = ["--lattice", "--perception-health", "--imm-tracker", "--vru-caution",
           "--j-kappa-cap", "2.5", "--lights", "--npc", "10"]
@@ -143,7 +149,7 @@ def run_cmd(route: dict, cfg: str, out: Path, host: str, port: int, v_set: float
            "--spawn-index", str(route["spawn"]), "--v-set", str(v_set), "--seconds", f"{seconds:.0f}",
            "--path-length", str(route["length_m"]), "--seed", "0", "--host", host,
            "--port", str(port), "--out", str(out), *COMMON, *CONFIGS[cfg]]
-    if cfg != "A":
+    if cfg in ("B", "C"):
         cmd += ["--ai-model", str(Path(MODEL).expanduser())]
     return cmd
 
@@ -197,7 +203,7 @@ def cmd_summarize(a) -> int:
     with (out / "leaderboard.csv").open("w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["config", "route", "holdout", *RunScore.__dataclass_fields__])
-        for cfg in "ABC":
+        for cfg in ("A", "B", "C", "F", "R"):
             rows = load_scores(routes, out, cfg)
             for r, s in rows:
                 w.writerow([cfg, r["id"], r["holdout"], *asdict(s).values()])
