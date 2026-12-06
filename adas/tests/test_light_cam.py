@@ -149,3 +149,31 @@ def test_big_box_is_capped_and_fast():
     col, _ = classify_light(img, (50, 50, 650, 650))
     assert time.perf_counter() - t < 0.15
     assert col is LightColor.RED
+
+
+# ------------------------------------------------------------ strip search (haze-robust)
+
+def _fog_image(blobs):
+    rgb = np.full((720, 1280, 3), (100, 97, 90), np.uint8)
+    for (u, v), colour in blobs:
+        rgb[v - 1:v + 2, u - 1:u + 2] = colour
+    return rgb
+
+
+def _strip(rgb, u=640):
+    from adas.perception.light_cam import classify_light_strip
+    return classify_light_strip(rgb, u, 250, 360, 40, 4.0)[0]
+
+
+def test_strip_reads_desaturated_lamps_in_fog():
+    assert _strip(_fog_image([((650, 330), (208, 124, 117))])) is LightColor.RED
+    assert _strip(_fog_image([((650, 330), (177, 235, 183))])) is LightColor.GREEN
+    assert _strip(_fog_image([((650, 330), (246, 242, 212))])) is LightColor.YELLOW
+
+
+def test_strip_ignores_white_lamps_empty_strips_and_conflicts():
+    assert _strip(_fog_image([((650, 330), (245, 245, 240))])) is LightColor.UNKNOWN
+    assert _strip(_fog_image([])) is LightColor.UNKNOWN
+    two = _fog_image([((640, 300), (208, 124, 117)), ((645, 330), (177, 235, 183))])
+    assert _strip(two) is LightColor.UNKNOWN
+    assert _strip(_fog_image([((900, 330), (208, 124, 117))])) is LightColor.UNKNOWN   # outside the column

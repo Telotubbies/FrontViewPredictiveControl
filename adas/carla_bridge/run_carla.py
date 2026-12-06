@@ -178,6 +178,7 @@ class LoopConfig:
     imm_tracker: bool = False            # opt-in IMM tracker in the twin hook
     object_source: str = "truth"         # "truth" | "ai": tracked AI detections drive the stack
     sensor_only: bool = False            # config R: GNSS/IMU/wheel/camera/LiDAR/radar + HD map only
+    so_opts: tuple[str, ...] = ()        # config R opt-ins (sensor_only.SO_OPTS), e.g. "gnss-bias"
     cam_drop_every: int = 0              # AI camera fault: blank CAM_DROP_BURST ticks every N (0 = off)
 
     def __post_init__(self) -> None:
@@ -433,7 +434,8 @@ def _drive_sensor_only(sess, world, path, setup, cfg, run_log, start):
         heads = so.light_heads(sess.map, route_lights(path, start, walk=cfg.path_ds)) \
             if cfg.lights else {}
         oracle = so.TruthOracle(sess, world, path, cfg.stack.p)
-        return so.drive(sess, world, path, setup, stack, cfg, run_log, rig, eye, oracle, heads)
+        return so.drive(sess, world, path, setup, stack, cfg, run_log, rig, eye, oracle, heads,
+                        opts=so.SoOptions.from_names(cfg.so_opts))
     finally:
         errs = rig.close()
         if errs:
@@ -728,6 +730,8 @@ def add_stack_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--sensor-only", action="store_true",
                         help="config R: no simulator truth in the loop (GNSS+IMU+wheel EKF, lane "
                              "camera, LiDAR+radar objects, camera traffic lights, HD-map path)")
+    parser.add_argument("--so-opt", action="append", default=[], metavar="NAME",
+                        help="config R opt-in (repeatable): gnss-bias | ...; see sensor_only.SO_OPTS")
     parser.add_argument("--lattice", action="store_true",
                         help="Frenet lattice planner: speed cap + evasive lateral offset")
     parser.add_argument("--perception-health", action="store_true",
@@ -839,6 +843,7 @@ def main(argv: list[str] | None = None) -> int:
                   can_drop_every=args.can_drop_every, imm_tracker=args.imm_tracker,
                   object_source=args.object_source, cam_drop_every=args.cam_drop_every,
                   path_length=args.path_length, sensor_only=args.sensor_only,
+                  so_opts=tuple(args.so_opt),
                   stack=with_extra_flags(
                       with_stack_flags(StackConfig(), args.j_kappa_cap, args.vru_caution,
                                        args.lattice, args.perception_health,

@@ -168,3 +168,67 @@ def pick_head(heads: list[np.ndarray], cam_to_world: np.ndarray, K: np.ndarray,
         if d < best_d:
             best, best_d = i, d
     return best
+
+
+# --------------------------------------------------------------- strip search (haze-robust)
+
+STRIP_PEAK_V = 150         # PROPOSED: a lit lamp is at least this bright (0..255)
+STRIP_CONTRAST = 55        # PROPOSED: lamp minus local background brightness
+STRIP_MIN_DCHROMA = 28     # PROPOSED: colour excess over the local background (haze keeps hue, loses saturation)
+STRIP_BG_PX = 25           # box-filter size of the local background
+
+
+def _box_mean(a: np.ndarray, k: int) -> np.ndarray:
+    """k x k moving average (edge-replicated) of a 2-D or 3-D array over the first two axes."""
+    pad = k // 2
+    p = np.pad(a, ((pad, pad), (pad, pad)) + ((0, 0),) * (a.ndim - 2), mode="edge")
+    c = p.cumsum(0).cumsum(1)
+    c = np.pad(c, ((1, 0), (1, 0)) + ((0, 0),) * (a.ndim - 2))
+    h, w = a.shape[:2]
+    return (c[k:k + h, k:k + w] - c[:h, k:k + w] - c[k:k + h, :w] + c[:h, :w]) / float(k * k)
+
+
+def classify_light_strip(rgb: np.ndarray, u: float, v_lo: float, v_hi: float, half_w: float,
+                         lamp_px: float) -> tuple[LightColor, float]:
+    """Colour of the lit lamp in the image strip u +- half_w, v_lo..v_hi (pixels).
+
+    For a map-assisted reader whose head height is unknown (2.5 m in one town, 6 m in another):
+    a lit lamp is a small bright blob with a colour excess over its local background, so it still
+    reads in fog where the saturation is gone. lamp_px is the expected lamp diameter at the head's
+    range. Several differently coloured blobs, or none, give UNKNOWN.
+    """
+    h, w = rgb.shape[:2]
+    u0, u1 = max(int(u - half_w), 0), min(int(u + half_w) + 1, w)
+    v0, v1 = max(int(v_lo), 0), min(int(v_hi) + 1, h)
+    if u1 - u0 < 3 or v1 - v0 < 3:
+        return _UNKNOWN
+    pad = STRIP_BG_PX // 2
+    ctx = rgb[max(v0 - pad, 0):v1 + pad, max(u0 - pad, 0):u1 + pad, :3].astype(np.float32)
+    bg = _box_mean(ctx, STRIP_BG_PX)
+    oy, ox = v0 - max(v0 - pad, 0), u0 - max(u0 - pad, 0)
+    px = ctx[oy:oy + v1 - v0, ox:ox + u1 - u0]
+    d = px - bg[oy:oy + v1 - v0, ox:ox + u1 - u0]
+    dr, dg, db = d[..., 0], d[..., 1], d[..., 2]
+    peak = px.max(axis=2)
+    lit = (peak >= STRIP_PEAK_V) & (d.max(axis=2) >= STRIP_CONTRAST)
+    lo = STRIP_MIN_DCHROMA
+    red = lit & (dr - np.maximum(dg, db) >= lo)
+    grn = lit & (dg - dr >= 0.6 * lo) & (dg - db >= 0.3 * lo)
+    yel = lit & (peak >= 225) & (np.abs(dr - dg) <= 0.6 * lo) & (np.minimum(dr, dg) - db >= 0.6 * lo) & ~red & ~grn
+    best = []
+    for col, m in ((LightColor.RED, red), (LightColor.GREEN, grn), (LightColor.YELLOW, yel)):
+        for comp in _blobs(m):
+            ys, xs = np.array(comp).T
+            size = max(np.ptp(ys), np.ptp(xs)) + 1
+            if size > max(3.0 * lamp_px, 4.0) or len(comp) < 1:
+                continue
+            cx = xs.mean() + u0
+            score = len(comp) * 1.0 / (1.0 + abs(cx - u) / max(half_w, 1.0))
+            best.append((score, col, len(comp)))
+    if not best:
+        return _UNKNOWN
+    best.sort(key=lambda t: -t[0])
+    cols = {b[1] for b in best if b[0] >= 0.5 * best[0][0]}
+    if len(cols) != 1:
+        return _UNKNOWN
+    return best[0][1], float(min(1.0, best[0][2] / 3.0))

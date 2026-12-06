@@ -42,7 +42,8 @@ CONFIGS = {
           "--lane-kappa-max", "0.25", "--prediction", "--pjso"],
     # R = real car: GNSS/IMU/wheel speed/camera/LiDAR/radar + HD map only, no simulator truth.
     "R": ["--sensor-only", "--caution-after-cap", "--safe-stop-recover", "3.0",
-          "--acc-auto-resume", "--lane-kappa-max", "0.25"],
+          "--acc-auto-resume", "--lane-kappa-max", "0.25",
+          "--so-opt", "gnss-bias", "--so-opt", "long-map-lane", "--so-opt", "light-strip"],
 }
 COMMON = ["--lattice", "--perception-health", "--imm-tracker", "--vru-caution",
           "--j-kappa-cap", "2.5", "--lights", "--npc", "10"]

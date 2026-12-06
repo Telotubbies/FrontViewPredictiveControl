@@ -13,7 +13,6 @@ unit tested offline; the CARLA adapters are thin.
 from __future__ import annotations
 
 import logging
-import os
 import math
 from dataclasses import dataclass, field, replace
 
@@ -26,12 +25,37 @@ from adas.sim.sensors import ActorTruth
 
 log_ = logging.getLogger("adas.carla_bridge.sensor_only")
 MAP_LANE_S = 8.0          # [s] how long the HD-map lane may replace a blind camera
+MAP_LANE_S_LONG = 25.0     # [s] same with the long-map-lane opt-in (junctions without markings)
 MAP_LANE_CONF = 0.7
 HEAD_Z = 3.2              # [m] signal head height above the road (the map's z/height are mesh offsets)
+STRIP_MIN_DEPTH = 9.0      # [m] closer than this the head leaves the image
+HEAD_Z_MIN, HEAD_Z_MAX = 2.0, 7.0   # [m] plausible signal head heights over the road
+STRIP_LAT_M = 1.0          # [m] lateral pose uncertainty of the strip column
+STRIP_YAW_RAD = 0.035      # [rad] heading uncertainty of the strip column
 HEAD_DZ = (0.0, -0.4, 0.4, -0.8, 0.8)
 OBJ_LAT_GATE = 1.6         # [m] only objects within this lateral distance of the ego centreline feed the stack
+LANE_UPD_V = 0.5          # [m/s] below this the lane camera does not update the pose (no new information)
+ZUPT_V = 0.03             # [m/s] wheel speed below this: the car is standing still (ZUPT)
 EDGE_STATIC_L = 1.3        # [m] a static vehicle-sized object further off the path is not a hazard
 PED_STATIC_L = 1.1         # [m] static pedestrian-sized objects further off the path are ignored
+
+
+SO_OPTS = ("gnss-bias", "long-map-lane", "light-strip")
+
+
+@dataclass(frozen=True, slots=True)
+class SoOptions:
+    """Opt-in switches of the config R front end (all off = the previous behaviour)."""
+    gnss_bias: bool = False        # GNSS Gauss-Markov bias as EKF states
+    light_strip: bool = False      # traffic light colour by a haze-robust lit-lamp strip search (any head height)
+    long_map_lane: bool = False    # the HD-map lane carries a blind camera for MAP_LANE_S_LONG, not MAP_LANE_S
+
+    @staticmethod
+    def from_names(names) -> "SoOptions":
+        bad = [n for n in names if n not in SO_OPTS]
+        if bad:
+            raise ValueError(f"unknown --so-opt {bad}; choose from {SO_OPTS}")
+        return SoOptions(**{n.replace("-", "_"): True for n in names})
 
 
 class TruthLeakError(RuntimeError):
@@ -177,36 +201,62 @@ class EkfConfig:
     r_epsi: float = 0.03         # [rad]
     gate_ey: float = 1.5         # [m] innovation gate of the camera lateral
     gate_epsi: float = 0.25
+    gnss_bias: bool = False      # opt-in: GNSS Gauss-Markov bias as filter states (observable via the lane camera)
+    bias_sigma: float = 1.0      # [m] stationary sigma of the modelled GNSS bias
+    bias_tau: float = 120.0      # [s]
+    r_gnss_white: float = 1.6    # [m] GNSS white noise when the bias is modelled
 
 
 class PoseEkf:
-    """[x, y, psi, v, gyro bias] EKF: gyro/accel predict, wheel-speed + GNSS + lane-camera updates.
+    """[x, y, psi, v, gyro bias (, GNSS bias x, y)] EKF: gyro/accel predict, wheel-speed + GNSS +
+    lane-camera updates.
 
     The lane camera and the HD-map path give the accurate lateral / heading constraint (map
-    matching) and make the gyro bias observable; GNSS only bounds the longitudinal drift.
+    matching) and make the gyro bias observable; GNSS only bounds the longitudinal drift. With
+    cfg.gnss_bias the slowly varying GNSS bias is a state: the camera makes its lateral part
+    observable, so the lateral position stays accurate while the camera is blind (junctions, fog).
     x, y are the actor origin like PlantState.
     """
-    N = 5
 
     def __init__(self, x: float, y: float, psi: float, v: float, cfg: EkfConfig = EkfConfig()) -> None:
-        self.x = np.array([x, y, psi, v, 0.0], dtype=float)
-        self.P = np.diag([4.0, 4.0, 0.05, 0.1, 0.004 ** 2])
         self.cfg = cfg
+        self.N = 7 if cfg.gnss_bias else 5
+        self.x = np.zeros(self.N)
+        self.x[:5] = [x, y, psi, v, 0.0]
+        d = [4.0, 4.0, 0.05, 0.1, 0.004 ** 2]
+        if cfg.gnss_bias:
+            d += [cfg.bias_sigma ** 2] * 2
+        self.P = np.diag(d)
         self.n_update = {"gnss": 0, "ey": 0, "epsi": 0, "rej": 0}
 
-    def predict(self, r: float, a: float, dt: float) -> None:
-        px, py, psi, v, b = self.x
-        rr = r - b
-        self.x = np.array([px + v * math.cos(psi) * dt, py + v * math.sin(psi) * dt,
-                           wrap(psi + rr * dt), max(0.0, v + a * dt), b])
+    def _h(self, **idx: float) -> np.ndarray:
+        h = np.zeros(self.N)
+        for k, val in idx.items():
+            h[int(k[1:])] = val
+        return h
+
+    def zupt(self, r_gyro: float, sigma: float = 0.01) -> None:
+        """Zero-velocity update: a stopped car does not rotate, so the gyro reads its bias."""
+        self._update(self._h(i4=1.0), r_gyro - self.x[4], sigma ** 2)
+
+    def predict(self, r: float, a: float, dt: float, standstill: bool = False) -> None:
+        px, py, psi, v, b = self.x[:5]
+        rr = 0.0 if standstill else r - b          # standstill: heading is held, not integrated
+        self.x[:5] = [px + v * math.cos(psi) * dt, py + v * math.sin(psi) * dt,
+                      wrap(psi + rr * dt), max(0.0, v + a * dt), b]
         F = np.eye(self.N)
         F[0, 2], F[0, 3] = -v * math.sin(psi) * dt, math.cos(psi) * dt
         F[1, 2], F[1, 3] = v * math.cos(psi) * dt, math.sin(psi) * dt
-        F[2, 4] = -dt
+        F[2, 4] = 0.0 if standstill else -dt
         c = self.cfg
-        Q = np.diag([c.q_pos ** 2 * dt, c.q_pos ** 2 * dt, c.q_psi ** 2 * dt, c.q_v ** 2 * dt,
-                     (2e-4) ** 2 * dt])
-        self.P = F @ self.P @ F.T + Q
+        q = [c.q_pos ** 2 * dt, c.q_pos ** 2 * dt, c.q_psi ** 2 * dt, c.q_v ** 2 * dt, (2e-4) ** 2 * dt]
+        if c.gnss_bias:
+            al = math.exp(-dt / c.bias_tau)
+            F[5, 5] = F[6, 6] = al
+            q += [c.bias_sigma ** 2 * (1.0 - al * al)] * 2
+        self.P = F @ self.P @ F.T + np.diag(q)
+        if c.gnss_bias:
+            self.x[5:7] *= F[5, 5]
 
     def _update(self, H: np.ndarray, y: float, R: float, gate: float | None = None) -> bool:
         S = float(H @ self.P @ H) + R
@@ -220,14 +270,19 @@ class PoseEkf:
         return True
 
     def update_speed(self, v_meas: float) -> None:
-        self._update(np.array([0.0, 0.0, 0.0, 1.0, 0.0]), v_meas - self.x[3], self.cfg.r_v ** 2)
+        self._update(self._h(i3=1.0), v_meas - self.x[3], self.cfg.r_v ** 2)
 
     def update_gnss(self, z: np.ndarray) -> None:
         c = self.cfg
         H = np.zeros((2, self.N))
         H[0, 0] = H[1, 1] = 1.0
-        y = z - self.x[:2]
-        S = H @ self.P @ H.T + np.eye(2) * c.r_gnss ** 2
+        pred = self.x[:2].copy()
+        if c.gnss_bias:
+            H[0, 5] = H[1, 6] = 1.0
+            pred = pred + self.x[5:7]
+        r = c.r_gnss_white if c.gnss_bias else c.r_gnss
+        y = z - pred
+        S = H @ self.P @ H.T + np.eye(2) * r ** 2
         if float(y @ np.linalg.solve(S, y)) > c.gate_gnss:
             self.n_update["rej"] += 1
             return
@@ -242,11 +297,11 @@ class PoseEkf:
         f = path.project(float(self.x[0]), float(self.x[1]), float(self.x[2]), s_hint)
         nx, ny = -math.sin(f.psi_ref), math.cos(f.psi_ref)
         c = self.cfg
-        if self._update(np.array([nx, ny, 0.0, 0.0, 0.0]), e_y_meas - f.e_y,
+        if self._update(self._h(i0=nx, i1=ny), e_y_meas - f.e_y,
                         (c.r_ey * sigma_scale) ** 2, c.gate_ey):
             self.n_update["ey"] += 1
         f = path.project(float(self.x[0]), float(self.x[1]), float(self.x[2]), s_hint)
-        if self._update(np.array([0.0, 0.0, 1.0, 0.0, 0.0]), wrap(e_psi_meas - f.e_psi),
+        if self._update(self._h(i2=1.0), wrap(e_psi_meas - f.e_psi),
                         (c.r_epsi * sigma_scale) ** 2, c.gate_epsi):
             self.n_update["epsi"] += 1
 
@@ -536,10 +591,10 @@ class SensorOnlyState:
     tracker: ObjectTracker | None = None
     light_filters: dict = field(default_factory=dict)
     s_hint: float = 0.0
-    dbg_n: int = 0
+    zupt: bool = True
     extra: dict = field(default_factory=lambda: {k: [] for k in
                         ("gt_s", "gt_e_y", "gt_psi_err", "est_s", "est_e_y", "est_x_err",
-                         "gt_light", "est_light", "n_obj", "n_gt_obj", "gnss_err", "imu_a", "imu_r", "wheel_v", "v_gt", "obj_gap", "obj_l", "obj_w", "obj_v", "lane_ok", "cam_ey", "cam_epsi", "ekf_bias", "clusters", "ground_z")})
+                         "gt_light", "est_light", "n_obj", "n_gt_obj", "gnss_err", "imu_a", "imu_r", "wheel_v", "v_gt", "obj_gap", "obj_l", "obj_w", "obj_v", "lane_ok", "cam_ey", "cam_epsi", "ekf_bias", "clusters", "ground_z", "tracks", "gt_e_psi", "est_e_psi")})
 
 
 def lidar_to_ego(scan: np.ndarray, lidar_z: float) -> np.ndarray:
@@ -582,11 +637,15 @@ def light_heads(carla_map, lights: tuple[tuple[str, float], ...]) -> dict:
 
 
 def read_lights(heads: dict, st: SensorOnlyState, image, pose: tuple[float, float, float],
-                s_front: float, d_look: float, cam: SensorConfig):
-    """SignalObs of the mapped lights ahead, colour read from the image at the EKF pose."""
-    from adas.perception.light_cam import classify_light, head_box
+                s_front: float, d_look: float, cam: SensorConfig, strip: bool = False):
+    """SignalObs of the mapped lights ahead, colour read from the image at the EKF pose.
+
+    strip=False: colour inside the HD-map head box (needs the map's head height, which is wrong
+    by metres on several maps). strip=True: a haze-robust lit-lamp search in the image column of
+    the mapped (x, y) over every plausible head height (2..7 m)."""
+    from adas.perception.light_cam import classify_light, classify_light_strip, head_box
     from adas.planning.signals import LightColor, SignalObs
-    from adas.viz.camera_math import intrinsics
+    from adas.viz.camera_math import intrinsics, world_to_optical
     out = []
     for lid, (s_stop, xyz) in heads.items():
         if not (s_front - 5.0 <= s_stop <= s_front + d_look):
@@ -596,26 +655,33 @@ def read_lights(heads: dict, st: SensorOnlyState, image, pose: tuple[float, floa
             h, w = image.rgb.shape[:2]
             c2w = cam_to_world_from_pose(pose[0], pose[1], 0.0, pose[2], cam.cam_x, cam.cam_z)
             k = intrinsics(w, h, cam.fov)
-            for dz in HEAD_DZ:      # the mapped head height is uncertain: search a few heights
-                box = head_box(head_corners(xyz + np.array([0.0, 0.0, dz]), 0.3, 0.6), c2w, k, w, h)
-                if box is None:
-                    continue
-                c, conf = classify_light(image.rgb, box)
-                if c is not LightColor.UNKNOWN:
-                    col = c
-                    break
-            if os.environ.get("SO_DEBUG_DIR"):
-                np.savez(f"{os.environ['SO_DEBUG_DIR']}/light_{lid}_{st.dbg_n}.npz", rgb=image.rgb,
-                         box=np.array(box if box else [-1] * 4), xyz=xyz, pose=np.array(pose),
-                         s_stop=s_stop, s_front=s_front, col=col.value)
-                st.dbg_n += 1
+            if strip:
+                o = world_to_optical(xyz[None, :], c2w)[0]
+                if o[2] >= STRIP_MIN_DEPTH:
+                    f = float(k[0, 0])
+                    u = f * o[0] / o[2] + float(k[0, 2])
+                    vs = [float(k[1, 1]) * world_to_optical(np.array([[xyz[0], xyz[1], z]]), c2w)[0, 1] / o[2]
+                          + float(k[1, 2]) for z in (HEAD_Z_MAX, HEAD_Z_MIN)]
+                    col, _ = classify_light_strip(image.rgb, u, vs[0], vs[1],
+                                                  STRIP_LAT_M * f / o[2] + STRIP_YAW_RAD * f,
+                                                  0.3 * f / o[2])
+            else:
+                for dz in HEAD_DZ:      # the mapped head height is uncertain: search a few heights
+                    box = head_box(head_corners(xyz + np.array([0.0, 0.0, dz]), 0.3, 0.6), c2w, k, w, h)
+                    if box is None:
+                        continue
+                    c, conf = classify_light(image.rgb, box)
+                    if c is not LightColor.UNKNOWN:
+                        col = c
+                        break
         flt = st.light_filters.setdefault(lid, LightFilter())
         out.append(SignalObs(lid, s_stop, flt.step(col)))
     return tuple(out)
 
 
 def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOnlyRig, eye,
-          oracle: TruthOracle, heads: dict, noise: SensorNoise = SensorNoise()) -> tuple[str, SensorOnlyState]:
+          oracle: TruthOracle, heads: dict, noise: SensorNoise = SensorNoise(),
+          opts: SoOptions = SoOptions()) -> tuple[str, SensorOnlyState]:
     """Closed loop with sensors only. `sess`/`world` are wrapped by the guards below, so any
     truth access from this function raises TruthLeakError."""
     from adas.carla_bridge.bridge import control_from_command, effective_max_steer_deg
@@ -660,10 +726,14 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
         z, new_fix = gnss.fix(float(fix_xy[0]), float(fix_xy[1]))
         if st.ekf is None:                       # first fix: map-match to the route start
             f0 = path.project(float(z[0]), float(z[1]), 0.0, 0.0)
-            st.ekf = PoseEkf(float(z[0]), float(z[1]), float(f0.psi_ref), v_w)
+            st.ekf = PoseEkf(float(z[0]), float(z[1]), float(f0.psi_ref), v_w,
+                             EkfConfig(gnss_bias=opts.gnss_bias))
             st.s_hint = f0.s
         else:
-            st.ekf.predict(r_m, a_m, dt)
+            still = v_w < ZUPT_V and st.zupt
+            if still:
+                st.ekf.zupt(r_m)
+            st.ekf.predict(r_m, a_m, dt, standstill=still)
         ekf = st.ekf
         ekf.update_speed(v_w)
         if new_fix:
@@ -676,10 +746,11 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
             prior = LaneEstimate(fm.e_y, fm.e_psi, fm.kappa, 3.5, 0.5, t)
         lane = eye.look(frame, t, v, delta, prior) if eye is not None else None
         if lane is not None and lane.valid and lane.confidence >= 0.4:
-            ekf.update_lane(lane.e_y, lane.e_psi, path, st.s_hint)
+            if v_w >= LANE_UPD_V:
+                ekf.update_lane(lane.e_y, lane.e_psi, path, st.s_hint)
             t_cam = t
         lane_cam = lane
-        if lane is None and prior is not None and (t - t_cam <= MAP_LANE_S or v < 1.0):
+        if lane is None and prior is not None and (t - t_cam <= (MAP_LANE_S_LONG if opts.long_map_lane else MAP_LANE_S) or v < 1.0):
             # camera blind: the HD-map lane at the localized pose carries the stack for a while
             lane = replace(prior, confidence=MAP_LANE_CONF)
         plant = PlantState(x=float(ekf.x[0]), y=float(ekf.x[1]), psi=float(ekf.x[2]), v=v,
@@ -705,11 +776,8 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
                                          (plant.x, plant.y, plant.psi), path, st.s_hint, v)
             actors = tuple(a for a in st.tracker.update(meas, inp.rear.e_y)
                            if abs(a.l - inp.rear.e_y) < OBJ_LAT_GATE)
-        if image is not None and os.environ.get("SO_DEBUG_K") == str(k):
-            np.savez(f"{os.environ['SO_DEBUG_DIR']}/frame_{k}.npz", rgb=image.rgb, lidar=image.lidar,
-                     pose=np.array([plant.x, plant.y, plant.psi]))
         signals = (read_lights(heads, st, image, (plant.x, plant.y, plant.psi), s_front,
-                               cfg.stack.signal.d_look, cam) if heads else ())
+                               cfg.stack.signal.d_look, cam, opts.light_strip) if heads else ())
         obs = WorldObs(
             t=t, k=k, truth=inp, v=v, r=r_m, delta=delta, pose=(plant.x, plant.y, plant.psi),
             actors=actors, signs=gw.signs, poles=(), s_front=s_front, s_back=s_back,
@@ -732,6 +800,8 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
         e["gt_s"].append(inp_t.rear.s)
         e["gt_e_y"].append(inp_t.rear.e_y)
         e["gt_psi_err"].append(wrap(ekf.x[2] - ego_t.truth.psi))
+        e["gt_e_psi"].append(inp_t.rear.e_psi)
+        e["est_e_psi"].append(inp.rear.e_psi)
         e["est_s"].append(inp.rear.s)
         e["est_e_y"].append(inp.rear.e_y)
         e["est_x_err"].append(math.hypot(plant.x - ego_t.truth.x, plant.y - ego_t.truth.y))
@@ -749,8 +819,10 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
         e["cam_ey"].append(lane_cam.e_y if lane_cam is not None else math.nan)
         e["cam_epsi"].append(lane_cam.e_psi if lane_cam is not None else math.nan)
         e["ekf_bias"].append(float(ekf.x[4]))
-        e["clusters"].append(';'.join(f"{c.x:.1f},{c.y:.1f},{c.width:.1f},{c.height:.1f},{c.n}" for c in dbg[0][:4]))
+        e["clusters"].append(';'.join(f"{c.x:.1f},{c.y:.1f},{c.width:.1f},{c.height:.1f},{c.n}" for c in sorted(dbg[0], key=lambda c: c.x)[:10]))
         e["ground_z"].append(dbg[1])
+        e["tracks"].append(';'.join(f"{t.tid},{t.s - s_front:.1f},{t.l:.1f},{t.hits},{t.miss},{t.v:.1f},{t.width:.1f}"
+                                    for t in st.tracker.tracks))
         e["n_obj"].append(len(actors))
         e["n_gt_obj"].append(sum(1 for a in gt_actors if 0.0 < a.s_rear - s_front < 60.0
                                  and abs(a.l) < 2.4))

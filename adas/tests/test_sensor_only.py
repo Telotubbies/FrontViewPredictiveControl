@@ -210,3 +210,33 @@ def test_static_vehicle_sized_object_at_lane_edge_is_not_a_hazard():
     for _ in range(10):
         out = tr.update([(30.0, 2.2, 4.5, 1.8, ObjectKind.VEHICLE, None)])
     assert out == ()
+
+
+def test_ekf_zupt_holds_heading_and_learns_gyro_bias_at_standstill():
+    ekf = so.PoseEkf(0.0, 0.0, 0.3, 0.0)
+    bias = 0.004                                   # true gyro bias; the car does not rotate
+    for _ in range(400):
+        ekf.zupt(bias)
+        ekf.predict(bias, 0.0, 0.05, standstill=True)
+    assert abs(ekf.x[2] - 0.3) < 1e-9              # heading frozen
+    assert abs(ekf.x[4] - bias) < 5e-4             # bias learned from the gyro
+
+
+def test_ekf_gnss_bias_state_keeps_lateral_accurate_when_camera_is_blind():
+    rng = np.random.default_rng(1)
+    cfg = so.EkfConfig(gnss_bias=True)
+    ekf, plain = so.PoseEkf(0.0, 0.0, 0.0, 10.0, cfg), so.PoseEkf(0.0, 0.0, 0.0, 10.0)
+    bias = np.array([0.0, 1.5])                      # GNSS reads 1.5 m to the right of the truth (path y = 0)
+    for k in range(600):                             # 30 s: camera sees the lane for the first 15 s
+        for f in (ekf, plain):
+            f.predict(0.0, 0.0, 0.05)
+            f.update_speed(10.0)
+        if k % 2 == 0:
+            z = np.array([10.0 * 0.05 * k, 0.0]) + bias + rng.normal(0.0, 0.3, 2)
+            ekf.update_gnss(z)
+            plain.update_gnss(z)
+        if k < 300:
+            for f in (ekf, plain):
+                f.update_lane(0.0, 0.0, PATH, 10.0 * 0.05 * k)
+    assert abs(ekf.x[1]) < 0.35 < abs(plain.x[1])    # the bias-free filter slides to the GNSS error
+    assert abs(ekf.x[6] - 1.5) < 0.4                 # the lateral bias was learned
