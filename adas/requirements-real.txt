@@ -3,6 +3,8 @@
 # Everything is optional and lazily imported; tests skip when a package is absent.
 small_gicp==1.0.1        # MIT   - GICP scan-to-map LiDAR localisation (adas/localization/lidar_loc.py)
 kiss-icp==1.3.0          # MIT   - LiDAR odometry
+torchvision==0.20.1       # BSD-3 - batched NMS (cu121 wheel matching torch)
+segmentation-models-pytorch==0.5.0  # MIT - lane U-Net (install with --no-deps, together with timm==1.0.15 Apache-2.0, to keep torch)
 torch==2.5.1             # BSD-3 - PointPillars / lane / light / prediction models
 onnxruntime==1.32.0      # MIT   - ONNX inference
 osqp==1.1.3              # Apache-2.0 - PJSO smoothing (already used by --pjso)

@@ -492,6 +492,9 @@ class _FakeTM:
         self.port = port
         self.sync: list[bool] = []
 
+    def set_hybrid_physics_mode(self, enabled: bool) -> None:
+        pass
+
     def get_port(self) -> int:
         return self.port
 

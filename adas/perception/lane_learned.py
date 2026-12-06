@@ -58,7 +58,7 @@ def points_fn_from(model, thr: float = 0.5):
         h, w = rgb.shape[:2]
         x, y, rc = _grid(h, w, cfg)
         prob = model(rgb)
-        sc = np.array([[IN_H / h], [IN_W / w]])
+        sc = np.array([IN_H / h, IN_W / w]).reshape(2, *([1] * (rc.ndim - 1)))
         bev = np.nan_to_num(map_coordinates(prob, rc * sc, order=1, mode="constant", cval=0.0))
         peak = (bev > thr) & (bev >= np.roll(bev, 1, 1)) & (bev > np.roll(bev, -1, 1))
         i, j = np.nonzero(peak)

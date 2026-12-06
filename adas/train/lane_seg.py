@@ -25,7 +25,7 @@ ROAD_LINE_TAG = 24
 def drives(patterns):
     out = []
     for p in patterns:
-        out += [Path(x) for x in sorted(glob.glob(str(Path(p).expanduser()))) if (Path(x) / "seg").is_dir()]
+        out += [Path(x) for x in sorted(glob.glob(str(Path(p).expanduser()))) if (Path(x) / "seg").is_dir() and (Path(x) / "meta.json").exists()]
     return out
 
 

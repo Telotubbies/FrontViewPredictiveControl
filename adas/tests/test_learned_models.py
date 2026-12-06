@@ -24,3 +24,17 @@ def test_pointpillars_voxelize_and_boxes_roundtrip():
     assert v.shape[1:] == (32, 4) and len(c) == len(n) and int(n.max()) <= 32
     b = np.array([[10.0, 2.0, 0.0, 4.5, 1.9, 1.6, 0.3]], np.float32)
     assert np.allclose(kitti_boxes_to_carla(carla_boxes_to_kitti(b)), b, atol=1e-5)
+
+
+def test_lattice_predictor_returns_obstacle_modes(tmp_path):
+    from adas.core.types import ObjectKind
+    from adas.prediction.learned import K, LatticePredictor, LearnedPredictor, build_net
+    from adas.road.path import Path
+    from adas.sim.sensors import ActorTruth
+    w = tmp_path / "w.pth"
+    torch.save(build_net().state_dict(), w)
+    path = Path.from_curvature(lambda s: 0.0, 300.0)
+    lp = LatticePredictor(path, LearnedPredictor(str(w), device="cpu"))
+    a = ActorTruth(1, 40.0, 0.0, 5.0, 0.0, 4.5, 1.9, ObjectKind.VEHICLE)
+    obs = lp((a,))
+    assert len(obs) == 1 and len(obs[0].modes) == K and len(obs[0].modes[0].s) == 41

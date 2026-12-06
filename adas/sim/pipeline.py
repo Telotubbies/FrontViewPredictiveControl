@@ -164,6 +164,7 @@ class StackConfig:
     lattice_enabled: bool = False            # opt-in Frenet lattice: v_target cap + evasive offset
     pjso: bool = False                       # opt-in: piecewise-jerk QP smooths the lattice v / l references
     prediction: bool = False                 # opt-in: multi-modal predicted obstacles in the lattice check
+    pred_fn: object = None                   # opt-in: callable(actors) -> obstacles replacing the IDM/CTRV predictor (learned)
     lattice: LatticeConfig = LATTICE_80
     health_enabled: bool = False             # opt-in perception health -> degrade / MRM path
     health: HealthConfig = HealthConfig()
@@ -471,6 +472,8 @@ def lattice_obstacles(actors, cfg: StackConfig) -> list:
     """Obstacles of the lattice collision check. Default: constant velocity (two-point mode).
     With cfg.prediction: the multi-modal adas.prediction.predict modes (IDM lane following on the
     ego / adjacent lanes + CTRV, pedestrians CV) in the path frame; a collision with ANY mode counts."""
+    if cfg.pred_fn is not None:
+        return cfg.pred_fn(actors)
     if not cfg.prediction:
         grid = np.array([0.0, max(cfg.lattice.horizons)])
         return [Obstacle((ObsMode(grid, a.s_rear + 0.5 * a.length + a.v * grid,

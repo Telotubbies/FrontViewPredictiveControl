@@ -421,6 +421,7 @@ class CarlaSession:
         client.set_timeout(self.timeout)
         self._tm = client.get_trafficmanager(self.tm_port)
         self._tm.set_synchronous_mode(True)
+        self._tm.set_hybrid_physics_mode(False)           # server-side TM state outlives a client; never inherit it
         self._tm.set_random_device_seed(self.seed)       # SIM-05
 
     # ------------------------------------------------------------------ actors

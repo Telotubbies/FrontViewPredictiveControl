@@ -18,9 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from adas.perception.light_cam import classify_light_strip
-from adas.perception.light_learned import CLASSES, build_net, crop_strip, to_tensor
-from adas.planning.signals import LightColor
+from adas.perception.light_learned import build_net, crop_strip, to_tensor
 from adas.viz.camera_math import intrinsics, world_to_optical
 
 log = logging.getLogger("adas.train.light_cls")
@@ -44,7 +42,7 @@ def build(a) -> int:
     import cv2
     rng = np.random.default_rng(0)
     K = intrinsics(W, H, FOV)
-    X, Y, D, FACE = [], [], [], []
+    X, Y, D, FACE, DEP = [], [], [], [], []
     drives = [Path(x) for p in a.data for x in sorted(glob.glob(str(Path(p).expanduser()))) if (Path(x) / "lights").is_dir()]
     for di, d in enumerate(drives):
         for lf in sorted((d / "lights").glob("*.npz")):
@@ -73,7 +71,7 @@ def build(a) -> int:
                     crop = crop_strip(rgb, u, v0, v1, hw)
                     if crop is None:
                         continue
-                    X.append(crop); Y.append(STATE_TO_CLASS[int(r[6])]); D.append(di); FACE.append(cos_f)
+                    X.append(crop); Y.append(STATE_TO_CLASS[int(r[6])]); D.append(di); FACE.append(cos_f); DEP.append(depth)
                 # negative: the ROI misses the head laterally by 3.5..7 m
                 for _ in range(1):
                     side = rng.choice([-1, 1]) * rng.uniform(3.5, 7.0)
@@ -83,28 +81,29 @@ def build(a) -> int:
                         continue
                     crop = crop_strip(rgb, st[0], st[1], st[2], st[3])
                     if crop is not None:
-                        X.append(crop); Y.append(3); D.append(di); FACE.append(0.0)
-    X, Y, D, FACE = np.array(X), np.array(Y), np.array(D), np.array(FACE)
-    # facing: which sign of cos(light yaw, ego heading) shows lit lamps (classical reader agreement)
-    agree = {}
-    for name, m in (("neg", (FACE < -0.3) & (Y < 3)), ("pos", (FACE > 0.3) & (Y < 3))):
-        idx = np.flatnonzero(m)[:300]
-        ok = 0
-        for i in idx:
-            col, _ = classify_light_strip(X[i], CROP_CENTER[0], 0, CROP_CENTER[1], CROP_CENTER[2], 3.0)
-            ok += int(col is not LightColor.UNKNOWN and CLASSES.index(col) == Y[i])
-        agree[name] = ok / max(1, len(idx))
-    log.warning("classical-reader agreement by facing sign: %s", agree)
-    away = (FACE > 0.3) if agree["neg"] >= agree["pos"] else (FACE < -0.3)
-    Y = np.where(away & (Y < 3), 3, Y)
+                        X.append(crop); Y.append(3); D.append(di); FACE.append(0.0); DEP.append(0.0)
+    X, Y, D, FACE, DEP = np.array(X), np.array(Y), np.array(D), np.array(FACE), np.array(DEP)
+    # keep only clean positives: the head faces the ego (cos < -0.5), is within 40 m, and a bright saturated lamp of the
+    # labelled colour is really in the crop (lit lamp seen); heads facing away / sideways become `none`, ambiguous
+    # or invisible ones are dropped (a wrong colour label teaches nothing).
+    def lamp(c, lab):
+        x = c.astype(np.int16)
+        ex = x[..., 0] - np.maximum(x[..., 1], x[..., 2]) if lab == 0 else (
+            x[..., 1] - np.maximum(x[..., 0], x[..., 2]) if lab == 2 else np.minimum(x[..., 0], x[..., 1]) - x[..., 2])
+        return float(np.sort(np.where(x.max(axis=-1) > 150, ex, 0).ravel())[-5:].mean())
+    keep = np.ones(len(Y), bool)
+    for i in np.flatnonzero(Y < 3):
+        facing = FACE[i] < -0.5 and DEP[i] < 40.0
+        if FACE[i] > -0.3:
+            Y[i] = 3                                   # faces away or sideways: not a readable light
+        elif not facing or lamp(X[i], int(Y[i])) < 40.0:
+            keep[i] = False                            # ambiguous / lamp not visible
+    X, Y, D = X[keep], Y[keep], D[keep]
     out = Path(a.out).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out, X=X, Y=Y, D=D)
     log.warning("%d crops, class counts %s -> %s", len(X), np.bincount(Y, minlength=4).tolist(), out)
     return 0
-
-
-CROP_CENTER = (32.0, 128.0, 32.0)      # u, v_hi, half_w in crop pixels (the whole crop is the strip)
 
 
 def train(a) -> int:

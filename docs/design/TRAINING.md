@@ -15,4 +15,14 @@ Whole-town sweep: the ego is teleported along `generate_waypoints(5 m)` of all d
 scans are merged with the true sensor pose and voxel-downsampled (0.25 m). 1.1-3.5 M points per town, 20-60 s each.
 
 ## Models
-Filled in as each model is trained (metrics on the validation drives).
+
+All numbers are on held-out validation drives (never the 4 holdout routes). Truth is used only as offline labels.
+
+| Model | Init | Data | Result |
+|---|---|---|---|
+| PointPillars (`pointpillars/carla_ft.pth`) | zhulf0804 KITTI epoch 160 (MIT) | 24 CARLA drives, walkers oversampled 4x, BN frozen, lr 1e-4, 12 epochs (run crashed in epoch 12 with a CUDA assert; best checkpoint kept) | precision 0.64, recall 0.67 (car 0.66, pedestrian 0.91), centre error 0.19 m |
+| Lane U-Net R18 (`lane/unet_r18.pth`) | ImageNet ResNet-18 | semantic-camera tag 24 labels | val IoU 0.813 (12 epochs) |
+| MTR-lite trajectory (`pred/mtr_lite.pth`) | scratch | HD-map lanes + tracked histories | ADE 1.395 m vs 1.726 m for IDM/CTRV |
+| Traffic-light CNN (`light/resnet18.pth`) | ImageNet | 261 clean red crops | not usable (predicts "none"); not enabled, the classical strip reader stays |
+
+LiDAR map recipe: `python -m adas.localization.build_lidar_map TOWN` teleports the ego along `generate_waypoints(5)` driving lanes with no NPCs and physics off, merges scans with the true sensor pose and voxel-downsamples at 0.25 m. The map is an offline artefact (`~/fvpc_data/lidar_maps`).

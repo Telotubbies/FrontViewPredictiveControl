@@ -108,3 +108,59 @@ class LearnedPredictor:
         pr = torch.softmax(lg[0], 0).cpu().numpy()
         traj = tr[0].cpu().numpy()                      # (K, T, 2) agent frame
         return pr, np.einsum("ij,ktj->kti", R.T, traj) + o       # back to the world frame
+
+
+class LatticePredictor:
+    """`StackConfig.pred_fn`: learned multi-modal obstacles for the lattice, in the path frame (s, l).
+
+    Histories are kept per track id in the path frame and converted to the world frame with the route polyline;
+    the route lane and its +-3.5 m neighbours are the HD-map lane inputs. Short histories are back-filled with
+    constant velocity. Returns Obstacles whose modes are the K predicted trajectories."""
+
+    def __init__(self, path, predictor: LearnedPredictor, horizon: float = 4.0) -> None:
+        self.path, self.pred, self.horizon = path, predictor, horizon
+        self._hist: dict = {}
+        self._last = None
+        self._n = 0
+
+    def _world(self, s: float, l: float):
+        p = self.path.point_at(min(max(s, 0.0), self.path.length))
+        return np.array([p.x - l * math.sin(p.psi), p.y + l * math.cos(p.psi)]), p.psi
+
+    def __call__(self, actors):
+        from adas.core.types import ObjectKind
+        from adas.planning.lattice import Obstacle, ObsMode
+        if actors is not self._last:
+            self._last = actors
+            self._n += 1
+            for a in actors:
+                if self._n % 2 == 0:            # the stack ticks at 20 Hz, the predictor history is 10 Hz
+                    self._hist.setdefault(a.track_id, []).append((a.s_rear + 0.5 * a.length, a.l))
+                    self._hist[a.track_id] = self._hist[a.track_id][-H:]
+        out = []
+        for a in actors:
+            sc = a.s_rear + 0.5 * a.length
+            h = list(self._hist.get(a.track_id, []))
+            if not h or abs(h[-1][0] - sc) > 3.0:
+                h = [(sc, a.l)]
+            while len(h) < H:                                 # back-fill with constant velocity
+                s0, l0 = h[0]
+                h.insert(0, (s0 - a.v * DT, l0 - a.v_l * DT))
+            xy = np.array([self._world(s_, l_)[0] for s_, l_ in h[-H:]])
+            w_now, psi = self._world(sc, a.l)
+            yaw = math.atan2(xy[-1, 1] - xy[-3, 1], xy[-1, 0] - xy[-3, 0]) if math.hypot(a.v, a.v_l) > 0.5 else psi
+            lanes = []
+            for off in (0.0, 3.5, -3.5):
+                ss = np.arange(sc - 30.0, sc + 90.0, 2.0)
+                lanes.append(np.array([self._world(q, off)[0] for q in ss]))
+            kind = 1 if a.kind is ObjectKind.PEDESTRIAN else 0
+            pr, traj = self.pred.predict_xy(xy, yaw, lanes, kind)
+            t = np.concatenate([[0.0], DT * np.arange(1, T + 1)])
+            modes = []
+            for k in range(K):
+                sl = [self.path.project(float(x), float(y), psi, sc) for x, y in traj[k][:: 1]]
+                s_ = np.concatenate([[sc], [f.s for f in sl]])
+                l_ = np.concatenate([[a.l], [f.e_y for f in sl]])
+                modes.append(ObsMode(t, s_, l_, 0.5 * a.length, 0.5 * a.width))
+            out.append(Obstacle(tuple(modes)))
+        return out

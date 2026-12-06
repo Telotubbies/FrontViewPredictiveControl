@@ -49,7 +49,9 @@ CONFIGS = {
 #   SIM  = F (truth-assisted perception, the upper reference)
 #   REAL = R + the open-source components added by the REAL programme (sensors + HD map only).
 CONFIGS["SIM"] = list(CONFIGS["F"])
-CONFIGS["REAL"] = list(CONFIGS["R"]) + ["--so-opt", "ekf-robust", "--so-opt", "lidar-loc", "--so-opt", "rss"]
+CONFIGS["REAL"] = list(CONFIGS["R"]) + ["--so-opt", "ekf-robust", "--so-opt", "lidar-loc", "--so-opt", "rss",
+                         "--so-opt", "pp-det", "--so-opt", "lane-net", "--so-opt", "parallel",
+                         "--so-opt", "async-loc", "--so-opt", "learned-pred"]
 DEPRECATED = ("A", "B", "C", "F", "R")
 DEFAULT_CONFIGS = ["SIM", "REAL"]
 COMMON = ["--lattice", "--perception-health", "--imm-tracker", "--vru-caution",

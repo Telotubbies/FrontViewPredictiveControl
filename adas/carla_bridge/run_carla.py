@@ -230,6 +230,27 @@ def _settle(sess: CarlaSession, cfg: LoopConfig) -> None:
     for _ in range(max(0, int(round(cfg.settle_s / cfg.dt)))):
         sess.apply_control(zero)
         sess.world.tick()
+    _revive_npcs(sess, zero)
+
+
+def _moving(a) -> bool:
+    v = a.get_velocity()
+    return math.hypot(v.x, v.y) > 0.5
+
+
+def _revive_npcs(sess: CarlaSession, zero, ticks: int = 40) -> None:
+    """A long-lived server sometimes leaves every autopilot NPC frozen: re-register them with the TM once."""
+    if not sess.npcs or sum(_moving(a) for a in sess.npcs) * 2 >= len(sess.npcs):
+        return
+    log_.warning("%d of %d NPCs are standing after the settle: re-registering them with the traffic manager",
+                 sum(not _moving(a) for a in sess.npcs), len(sess.npcs))
+    port = sess._tm.get_port()
+    for a in sess.npcs:
+        a.set_autopilot(False, port)
+        a.set_autopilot(True, port)
+    for _ in range(ticks):
+        sess.apply_control(zero)
+        sess.world.tick()
 
 
 def _actor_snap(actors: tuple) -> tuple:
@@ -435,8 +456,16 @@ def _drive_sensor_only(sess, world, path, setup, cfg, run_log, start):
         heads = so.light_heads(sess.map, route_lights(path, start, walk=cfg.path_ds)) \
             if cfg.lights else {}
         oracle = so.TruthOracle(sess, world, path, cfg.stack.p)
+        if opts.learned_pred:
+            from pathlib import Path as _P
+            from adas.prediction.learned import LatticePredictor, LearnedPredictor
+            wf = _P("~/fvpc_models/pred/mtr_lite.pth").expanduser()
+            if wf.exists():
+                stack = replace(stack, prediction=True, pred_fn=LatticePredictor(path, LearnedPredictor(str(wf))))
+            else:
+                log_.warning("learned-pred requested but %s is missing: IDM/CTRV predictor", wf)
         lloc, lodo = so.make_lidar_loc(sess.map_name, opts)
-        pp = so.make_pp_detector() if opts.pp_det else None
+        pp = so.make_pp_detector(surround=opts.pp_surround) if opts.pp_det else None
         lc = so.LaneChangeTable.build(path, sess.map, sess.carla) if opts.map_lane_change else None
         return so.drive(sess, world, path, setup, stack, cfg, run_log, rig, eye, oracle, heads,
                         opts=opts, lloc=lloc, lodo=lodo, pp=pp, lc_table=lc)

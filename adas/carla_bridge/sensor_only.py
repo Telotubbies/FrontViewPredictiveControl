@@ -45,7 +45,7 @@ PED_STATIC_L = 1.1         # [m] static pedestrian-sized objects further off the
 
 
 SO_OPTS = ("gnss-bias", "long-map-lane", "light-strip", "radar-far", "own-track-lane",
-           "ekf-robust", "lidar-loc", "lidar-odom", "rss", "deskew", "deskew-rev", "pp-det", "lane-net", "wide-objects", "map-lane-change")
+           "ekf-robust", "lidar-loc", "lidar-odom", "rss", "deskew", "deskew-rev", "pp-det", "lane-net", "wide-objects", "map-lane-change", "parallel", "async-loc", "pp-surround", "occ-grid", "learned-pred")
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +65,11 @@ class SoOptions:
     lane_net: bool = False         # learned lane-marking segmentation feeds the lane fit (adas/perception/lane_learned.py)
     wide_objects: bool = False     # adjacent-lane objects reach the stack (lane change, BSW): lateral gate OBJ_LAT_GATE_WIDE
     map_lane_change: bool = False  # solid/dashed left/right from the HD-map lane_change attribute at the EKF station
+    pp_surround: bool = False      # PointPillars on 4 rotated copies of the scan: 360 degree detections
+    occ_grid: bool = False         # late-fusion BEV occupancy: static obstacles in the ego corridor the tracker does not explain
+    learned_pred: bool = False     # learned multi-modal predictor (adas/prediction/learned.py) feeds the lattice
+    parallel: bool = False         # lane camera and object detection run in worker threads (joined before the stack)
+    async_loc: bool = False        # scan-to-map in a worker thread, applied one tick late as a delayed measurement
     rss: bool = False              # RSS proper response (adas/safety/rss.py) as the last layer before actuation
 
     @staticmethod
@@ -723,11 +728,13 @@ class SensorOnlyState:
     light_filters: dict = field(default_factory=dict)
     s_hint: float = 0.0
     zupt: bool = True
+    loc_fut: object = None
+    grid: object = None
     lidar_first: bool = True
     settle: list = field(default_factory=list)
     extra: dict = field(default_factory=lambda: {k: [] for k in
                         ("gt_s", "gt_e_y", "gt_psi_err", "est_s", "est_e_y", "est_x_err",
-                         "gt_light", "est_light", "n_obj", "n_gt_obj", "gnss_err", "imu_a", "imu_r", "wheel_v", "v_gt", "obj_gap", "obj_l", "obj_w", "obj_v", "lane_ok", "cam_ey", "cam_epsi", "ekf_bias", "clusters", "ground_z", "tracks", "gt_e_psi", "est_e_psi", "t_loc_ms", "rss", "lidar_rmse", "lidar_ok", "ekf_reseed", "t_lane_ms", "t_obj_ms", "t_light_ms", "t_stack_ms", "t_loop_ms")})
+                         "gt_light", "est_light", "n_obj", "n_gt_obj", "gnss_err", "imu_a", "imu_r", "wheel_v", "v_gt", "obj_gap", "obj_l", "obj_w", "obj_v", "lane_ok", "cam_ey", "cam_epsi", "ekf_bias", "clusters", "ground_z", "tracks", "gt_e_psi", "est_e_psi", "t_loc_ms", "t_take_ms", "rss", "lidar_rmse", "lidar_ok", "ekf_reseed", "t_lane_ms", "t_obj_ms", "t_light_ms", "t_stack_ms", "t_loop_ms")})
 
 
 def make_lidar_loc(map_name: str | None, opts: SoOptions):
@@ -773,7 +780,7 @@ class LaneChangeTable:
         return LaneChangeTable(ds, flags)
 
 
-def make_pp_detector(score_thr: float = 0.3):
+def make_pp_detector(score_thr: float = 0.3, surround: bool = False):
     """PointPillarsDetector from the fine-tuned (else the KITTI) weights; None + warning when unavailable."""
     from pathlib import Path
     try:
@@ -782,7 +789,7 @@ def make_pp_detector(score_thr: float = 0.3):
             f = Path(MODEL_DIR).expanduser() / w
             if f.exists():
                 log_.warning("pp-det: weights %s", f)
-                return PointPillarsDetector(str(f), score_thr=score_thr)
+                return PointPillarsDetector(str(f), score_thr=score_thr, surround=surround)
     except Exception as exc:                       # torch missing etc.
         log_.warning("pp-det unavailable: %r", exc)
     log_.warning("pp-det requested but no weights found: running with the grid clustering")
@@ -813,6 +820,31 @@ def detections_to_clusters(det: np.ndarray, x_max: float = 70.0, y_max: float = 
             continue
         out.append(Cluster(x - ex, y, x + ex, ey, h, 100))
     return out
+
+
+def occ_measurements(st, pts: np.ndarray, gz: float, radar: np.ndarray, pose: tuple[float, float, float],
+                     path: Path, s_front: float, meas: list, ahead: float = 45.0, gap_same: float = 5.0) -> list:
+    """Static obstacle measurement from the BEV occupancy grid for an occupied corridor cell no measurement explains."""
+    from adas.perception.bev_fusion import BevGrid
+    if st.grid is None:
+        st.grid = BevGrid()
+    st.grid.update(pts, gz, radar=radar[:, :2] if len(radar) else None)
+    ss = np.arange(s_front, min(s_front + ahead, path.length), 2.0)
+    if len(ss) < 2:
+        return []
+    c, s_ = math.cos(pose[2]), math.sin(pose[2])
+    poly = []
+    for q in ss:
+        p = path.point_at(float(q))
+        dx, dy = p.x - pose[0], p.y - pose[1]
+        poly.append((c * dx + s_ * dy, -s_ * dx + c * dy))
+    d, _lat = st.grid.free_distance(np.array(poly), 1.0)
+    if not math.isfinite(d) or d < 1.0:
+        return []
+    s_obj = s_front + d
+    if any(abs(m[0] - s_obj) < gap_same for m in meas):
+        return []
+    return [(s_obj, 0.0, 1.0, 1.0, ObjectKind.VEHICLE, 0.0)]
 
 
 def lidar_to_ego(scan: np.ndarray, lidar_z: float) -> np.ndarray:
@@ -924,6 +956,24 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
     v0 = float(world.v0)
     zero = control_from_command(0.0, 0.0, ls.max_steer_deg, cfg.accel_map)
     cam = SensorConfig(dt=dt)
+    from concurrent.futures import ThreadPoolExecutor
+    from adas.perception.sync import PoseHistory
+    pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="perc")
+    hist = PoseHistory()
+
+    def _timed(fn, *a):
+        t0_ = time.perf_counter()
+        return fn(*a), 1e3 * (time.perf_counter() - t0_)
+
+    def _loc_job(im, p0, s0, k0):
+        return lloc.localize(im.lidar, p0, s0), k0
+
+    def _detect(im):
+        pts_ = lidar_to_ego(im.lidar, cam.lidar_z)
+        gz_ = ground_level(pts_) if pp is None else math.nan
+        cls_ = lidar_objects(pts_, gz_) if pp is None else detections_to_clusters(pp(im.lidar))
+        return cls_, gz_
+
     last_imu = None
     t_cam = -1e9
     for k in range(max(1, int(math.floor(cfg.seconds / dt + 1e-9)))):
@@ -967,17 +1017,51 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
         if new_fix:
             ekf.update_gnss(z)
         tl0 = time.perf_counter()
-        image = rig.take(frame) if (lloc is not None or lodo is not None or opts.deskew or opts.deskew_rev) else None
+        need_img = lloc is not None or lodo is not None or opts.deskew or opts.deskew_rev or opts.parallel
+        image = rig.take(frame) if need_img else None
+        t_take = 1e3 * (time.perf_counter() - tl0)         # waiting for the simulator's sensor callbacks, not compute
+        delta = float(ls.steer_angle_rad())
+        v = standstill_speed(float(ekf.x[3]))
+        prior = None
+        if eye is not None:                      # HD-map lane at the localized pose guides the camera
+            fm = path.project(float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2]), st.s_hint)
+            prior = LaneEstimate(fm.e_y, fm.e_psi, fm.kappa, 3.5, 0.5, t)
+        fut_lane = fut_det = None
+        if opts.parallel:
+            if eye is not None:
+                fut_lane = pool.submit(_timed, eye.look, frame, t, v, delta, prior)
+            if image is not None:
+                fut_det = pool.submit(_timed, _detect, image)
         if image is not None and (opts.deskew or opts.deskew_rev):
             from adas.perception.sync import deskew
             image = replace(image, lidar=deskew(image.lidar, v_w, r_m - float(ekf.x[4]), dt,
                                                 -1.0 if opts.deskew_rev else 1.0))
         lid_ok, lid_rmse = 0.0, math.nan
-        if lloc is not None and image is not None and k % LIDAR_LOC_EVERY == 0:
-            res = lloc.localize(image.lidar, (float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2])),
-                                sigma_hint=math.sqrt(max(ekf.P[0, 0], ekf.P[1, 1])))
+        hist.push(k, float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2]))
+        res, k_res = None, k
+        if lloc is not None and image is not None:
+            if opts.async_loc:
+                if st.loc_fut is not None and st.loc_fut.done():       # result of an earlier tick: delayed measurement
+                    res, k_res = st.loc_fut.result()[0]
+                    st.loc_fut = None
+                if st.loc_fut is None and k % LIDAR_LOC_EVERY == 0:
+                    pose0 = (float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2]))
+                    sig0 = math.sqrt(max(ekf.P[0, 0], ekf.P[1, 1]))
+                    st.loc_fut = pool.submit(_timed, _loc_job, image, pose0, sig0, k)
+            elif k % LIDAR_LOC_EVERY == 0:
+                res = lloc.localize(image.lidar, (float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2])),
+                                    sigma_hint=math.sqrt(max(ekf.P[0, 0], ekf.P[1, 1])))
+        if res is not None:
             lid_rmse = res.rmse
             if res.ok:
+                if k_res != k:                    # measured k - k_res ticks ago: innovation against the pose then
+                    old = hist.at(k_res)
+                    if old is None:
+                        res = None
+                    else:
+                        res = replace(res, x=float(ekf.x[0]) + res.x - old[0], y=float(ekf.x[1]) + res.y - old[1],
+                                      psi=wrap(float(ekf.x[2]) + wrap(res.psi - old[2])))
+            if res is not None and res.ok:
                 if st.lidar_first:                # first lock: take the map pose, then fuse
                     ekf.x[:2], ekf.x[2] = (res.x, res.y), res.psi
                     ekf.P[:2, :2] = np.eye(2) * 0.5
@@ -991,14 +1075,12 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
             if v_w > LANE_UPD_V:
                 ekf.update_odom(dx / dt, dpsi / dt, r_m)
         tl1 = time.perf_counter()
-        delta = float(ls.steer_angle_rad())
         v = standstill_speed(float(ekf.x[3]))
-        prior = None
-        if eye is not None:                      # HD-map lane at the localized pose guides the camera
-            fm = path.project(float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2]), st.s_hint)
-            prior = LaneEstimate(fm.e_y, fm.e_psi, fm.kappa, 3.5, 0.5, t)
         tm0 = time.perf_counter()
-        lane = eye.look(frame, t, v, delta, prior) if eye is not None else None
+        if fut_lane is not None:
+            lane = fut_lane.result()[0]
+        else:
+            lane = eye.look(frame, t, v, delta, prior) if eye is not None else None
         tm1 = time.perf_counter()
         if lane is not None and lane.valid and lane.confidence >= 0.4:
             if v_w >= LANE_UPD_V and not (opts.own_track_lane and eye.prior_guided):
@@ -1021,11 +1103,9 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
         actors: tuple = ()
         dbg = ([], math.nan)
         if image is not None:
-            pts = lidar_to_ego(image.lidar, cam.lidar_z)
-            gz = ground_level(pts) if pp is None else math.nan
             radar = radar_xyv(rig.radar(frame) if rig.radar(frame) is not None else np.zeros((0, 4)),
                               mount_x=2.3)
-            cls = lidar_objects(pts, gz) if pp is None else detections_to_clusters(pp(image.lidar))
+            cls, gz = fut_det.result()[0] if fut_det is not None else _detect(image)
             dbg = (cls, gz)
             meas = corridor_measurements(cls, radar,
                                          (plant.x, plant.y, plant.psi), path, st.s_hint, v)
@@ -1034,6 +1114,10 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
                 meas += radar_far_measurements(raw if raw is not None else np.zeros((0, 4)),
                                                [(c.x, c.y) for c in cls],
                                                (plant.x, plant.y, plant.psi), path, st.s_hint, v)
+            if opts.occ_grid:
+                pts = lidar_to_ego(image.lidar, cam.lidar_z)
+                meas += occ_measurements(st, pts, gz if math.isfinite(gz) else ground_level(pts), radar,
+                                         (plant.x, plant.y, plant.psi), path, s_front, meas)
             actors = tuple(a for a in st.tracker.update(meas, inp.rear.e_y)
                            if abs(a.l - inp.rear.e_y) < (OBJ_LAT_GATE_WIDE if opts.wide_objects else OBJ_LAT_GATE))
         tm2 = time.perf_counter()
@@ -1077,6 +1161,7 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
         e["gt_e_y"].append(inp_t.rear.e_y)
         e["gt_psi_err"].append(wrap(ekf.x[2] - ego_t.truth.psi))
         e["t_loc_ms"].append(1e3 * (tl1 - tl0))
+        e["t_take_ms"].append(t_take)
         e["lidar_ok"].append(lid_ok)
         e["rss"].append(rss_hit)
         e["lidar_rmse"].append(lid_rmse)

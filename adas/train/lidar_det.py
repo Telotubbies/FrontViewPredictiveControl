@@ -57,7 +57,7 @@ def load_frame(f: str | Path):
 def list_drives(patterns) -> list[Path]:
     out = []
     for p in patterns:
-        out += [Path(x) for x in sorted(glob.glob(str(Path(p).expanduser()))) if (Path(x) / "lidar").is_dir()]
+        out += [Path(x) for x in sorted(glob.glob(str(Path(p).expanduser()))) if (Path(x) / "lidar").is_dir() and (Path(x) / "meta.json").exists()]
     return out
 
 
@@ -101,6 +101,7 @@ def evaluate(net: PointPillars, drives, dev, score_thr=0.3, max_frames=400) -> d
     idx = np.linspace(0, len(ds) - 1, min(len(ds), max_frames)).astype(int) if len(ds) else []
     net.eval()
     net.score_thr = score_thr
+    net.cls_thr = torch.tensor([min(score_thr, 0.15), score_thr, score_thr])
     tp = fp = fn = 0
     err = []
     tp_c = {0: 0, 2: 0}; gt_c = {0: 0, 2: 0}
@@ -141,7 +142,15 @@ def train(a) -> int:
     net = PointPillars().to(dev)
     if a.init:
         net.load_state_dict(torch.load(Path(a.init).expanduser(), map_location=dev, weights_only=True))
-    dl = torch.utils.data.DataLoader(DetSet(tr, True), batch_size=a.bs, shuffle=True, num_workers=4,
+    tset = DetSet(tr, True)
+    # frames with walkers are rare: sample them 4x
+    w = np.ones(len(tset))
+    for i, f in enumerate(tset.files):
+        b = np.load(f)["boxes"]
+        if len(b) and np.any(b[:, 7] == 1):
+            w[i] = 4.0
+    sampler = torch.utils.data.WeightedRandomSampler(w, len(w), replacement=True)
+    dl = torch.utils.data.DataLoader(tset, batch_size=a.bs, sampler=sampler, num_workers=4,
                                      collate_fn=collate, drop_last=True)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, betas=(0.95, 0.99), weight_decay=0.01)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.epochs * len(dl), pct_start=0.1)
@@ -152,6 +161,10 @@ def train(a) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     for ep in range(a.epochs):
         net.train()
+        if a.freeze_bn:                                # batch 4 gives noisy BN statistics: keep the pretrained ones
+            for m in net.modules():
+                if isinstance(m, (torch.nn.BatchNorm1d, torch.nn.BatchNorm2d)):
+                    m.eval()
         t0, tot = time.time(), 0.0
         for pts, gtb, gtl in dl:
             pts = [p.to(dev) for p in pts]
@@ -205,6 +218,7 @@ def main(argv=None) -> int:
     t.add_argument("--epochs", type=int, default=12)
     t.add_argument("--bs", type=int, default=4)
     t.add_argument("--lr", type=float, default=2e-4)
+    t.add_argument("--freeze-bn", action="store_true")
     e = sub.add_parser("eval")
     e.add_argument("--data", nargs="+", required=True)
     e.add_argument("--weights", required=True)

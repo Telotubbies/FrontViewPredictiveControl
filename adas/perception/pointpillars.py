@@ -257,6 +257,20 @@ def nms_aabb(boxes: torch.Tensor, scores: torch.Tensor, thr: float) -> torch.Ten
     return torch.stack(keep)
 
 
+def batched_nms_aabb(boxes: torch.Tensor, scores: torch.Tensor, cls: torch.Tensor, thr: float) -> torch.Tensor:
+    """Class-aware NMS (torchvision when installed, else the per-class greedy loop)."""
+    try:
+        from torchvision.ops import batched_nms
+        return batched_nms(boxes.float(), scores.float(), cls, thr)
+    except ImportError:
+        keep = []
+        for c in cls.unique():
+            sel = (cls == c).nonzero().squeeze(1)
+            keep.append(sel[nms_aabb(boxes[sel], scores[sel], thr)])
+        k = torch.cat(keep)
+        return k[scores[k].argsort(descending=True)]
+
+
 class FocalLoss(nn.Module):
     """Loss of the original (focal cls + smooth-L1 reg + direction CE)."""
 
@@ -273,7 +287,7 @@ class FocalLoss(nn.Module):
         w = self.alpha * (1 - p).pow(self.gamma) * oh + (1 - self.alpha) * p.pow(self.gamma) * (1 - oh)
         cls_loss = (F.binary_cross_entropy(p, oh, reduction="none") * w).sum() / max(1, num_pos)
         reg_loss = self.sl1(reg_pred, reg_t).sum() / max(1, reg_t.size(0))
-        dir_loss = self.ce(dir_pred, dir_t)
+        dir_loss = self.ce(dir_pred, dir_t) if len(dir_t) else cls_pred.sum() * 0.0
         total = self.cls_w * cls_loss + self.reg_w * reg_loss + self.dir_w * dir_loss
         return dict(cls_loss=cls_loss, reg_loss=reg_loss, dir_cls_loss=dir_loss, total_loss=total)
 
@@ -299,6 +313,7 @@ class PointPillars(nn.Module):
                           dict(pos_iou_thr=0.6, neg_iou_thr=0.45, min_iou_thr=0.45)]
         self.nms_pre, self.nms_thr, self.score_thr, self.max_num = 100, 0.01, 0.1, 50
         self._anchor_cache = None
+        self.cls_thr = None          # optional per-class score thresholds (tensor of nclasses), e.g. lower for pedestrians
 
     def _pillars(self, batched_pts):
         P, C, N = [], [], []
@@ -326,25 +341,19 @@ class PointPillars(nn.Module):
         cls_pred, reg_pred, dir_pred, anchors = cls_pred[inds], reg_pred[inds], dir_pred[inds], anchors[inds]
         boxes = anchors2bboxes(anchors, reg_pred)
         aabb = nearest_bev(boxes)
-        rb, rl, rs = [], [], []
-        for i in range(self.nclasses):
-            sc = cls_pred[:, i]
-            m = sc > self.score_thr
-            if not bool(m.any()):
-                continue
-            keep = nms_aabb(aabb[m], sc[m], 0.3)
-            b = boxes[m][keep].clone()
-            b[:, 6] = limit_period(b[:, 6], 1, np.pi) + (1 - dir_pred[m][keep]) * np.pi
-            rb.append(b)
-            rl.append(torch.full((len(keep),), i, dtype=torch.long, device=b.device))
-            rs.append(sc[m][keep])
-        if not rb:
+        # one class-aware NMS over all (anchor, class) candidates above the score threshold
+        sc, cl = cls_pred.reshape(-1), torch.arange(self.nclasses, device=cls_pred.device).repeat(len(cls_pred))
+        idx = torch.arange(len(cls_pred), device=cls_pred.device).repeat_interleave(self.nclasses)
+        thr = self.score_thr if self.cls_thr is None else self.cls_thr.to(sc.device)[cl]
+        m = sc > thr
+        sc, cl, idx = sc[m], cl[m], idx[m]
+        if len(sc) == 0:
             return dict(lidar_bboxes=np.zeros((0, 7), np.float32), labels=np.zeros(0, np.int64), scores=np.zeros(0, np.float32))
-        b, l, s = torch.cat(rb), torch.cat(rl), torch.cat(rs)
-        if len(b) > self.max_num:
-            top = s.topk(self.max_num)[1]
-            b, l, s = b[top], l[top], s[top]
-        return dict(lidar_bboxes=b.detach().cpu().numpy(), labels=l.cpu().numpy(), scores=s.detach().cpu().numpy())
+        keep = batched_nms_aabb(aabb[idx], sc, cl, 0.3)[: self.max_num]
+        sc, cl, idx = sc[keep], cl[keep], idx[keep]
+        b = boxes[idx].clone()
+        b[:, 6] = limit_period(b[:, 6], 1, np.pi) + (1 - dir_pred[idx]) * np.pi
+        return dict(lidar_bboxes=b.detach().cpu().numpy(), labels=cl.cpu().numpy(), scores=sc.detach().cpu().numpy())
 
     def forward(self, batched_pts, mode="test", batched_gt_bboxes=None, batched_gt_labels=None):
         pillars, coors, npts = self._pillars(batched_pts)
@@ -390,27 +399,70 @@ def kitti_boxes_to_carla(b: np.ndarray) -> np.ndarray:
     return out
 
 
+def _rot_xy(a: np.ndarray, th: float) -> np.ndarray:
+    c, s_ = np.cos(th), np.sin(th)
+    out = a.copy()
+    out[:, 0] = c * a[:, 0] - s_ * a[:, 1]
+    out[:, 1] = s_ * a[:, 0] + c * a[:, 1]
+    return out
+
+
 class PointPillarsDetector:
-    """Inference wrapper: CARLA scan -> detections (x, y, z, l, w, h, yaw, score, cls) in the sensor frame."""
+    """Inference wrapper: CARLA scan -> detections (x, y, z, l, w, h, yaw, score, cls) in the sensor frame.
+
+    surround=True runs the front-view network on the scan rotated by 0/90/180/270 degrees in one batch and keeps
+    the +-SECTOR_DEG sector in front of each copy (360 degree coverage: adjacent lanes, rear)."""
+    SECTOR_DEG = 50.0
 
     def __init__(self, weights: str, device: str = "cuda", score_thr: float = 0.3, fp16: bool = True,
-                 nclasses: int = 3) -> None:
+                 nclasses: int = 3, surround: bool = False) -> None:
         self.dev = torch.device(device if torch.cuda.is_available() else "cpu")
         self.net = PointPillars(nclasses=nclasses).to(self.dev).eval()
         sd = torch.load(weights, map_location=self.dev, weights_only=True)
         self.net.load_state_dict(sd["model"] if "model" in sd else sd)
         self.fp16 = fp16 and self.dev.type == "cuda"
         self.net.score_thr = score_thr
+        self.net.cls_thr = torch.tensor([min(score_thr, 0.15), score_thr, score_thr])   # pedestrians are weaker
+        self.surround = surround
 
     @torch.no_grad()
     def __call__(self, scan: np.ndarray) -> np.ndarray:
-        pts = torch.from_numpy(carla_to_kitti_pts(scan)).to(self.dev)
+        angles = (0.0, 0.5 * np.pi, -0.5 * np.pi, np.pi) if self.surround else (0.0,)
+        batch = []
+        for th in angles:
+            p = np.asarray(scan, np.float32).copy()
+            p[:, :2] = _rot_xy(p[:, :2], th)
+            batch.append(torch.from_numpy(carla_to_kitti_pts(p)).to(self.dev))
         with torch.autocast(self.dev.type, dtype=torch.float16, enabled=self.fp16):
-            r = self.net([pts], mode="test")[0]
-        if len(r["lidar_bboxes"]) == 0:
+            res = self.net(batch, mode="test")
+        rows = []
+        for th, r in zip(angles, res):
+            if len(r["lidar_bboxes"]) == 0:
+                continue
+            b = kitti_boxes_to_carla(r["lidar_bboxes"].astype(np.float32))
+            if self.surround:
+                az = np.degrees(np.arctan2(b[:, 1], b[:, 0]))
+                keep = np.abs(az) < self.SECTOR_DEG
+                b, sc, lb = b[keep], r["scores"][keep], r["labels"][keep]
+            else:
+                sc, lb = r["scores"], r["labels"]
+            if len(b) == 0:
+                continue
+            b = b.copy()
+            b[:, :2] = _rot_xy(b[:, :2], -th)
+            b[:, 6] = b[:, 6] - th
+            rows.append(np.column_stack([b, sc, lb]))
+        if not rows:
             return np.zeros((0, 9), np.float32)
-        b = kitti_boxes_to_carla(r["lidar_bboxes"].astype(np.float32))
-        return np.column_stack([b, r["scores"], r["labels"]]).astype(np.float32)
+        out = np.concatenate(rows).astype(np.float32)
+        if self.surround and len(out) > 1:                    # overlapping sector borders: drop duplicates
+            order = np.argsort(-out[:, 7])
+            keep = []
+            for i in order:
+                if all(np.hypot(*(out[i, :2] - out[j, :2])) > 1.5 for j in keep):
+                    keep.append(i)
+            out = out[keep]
+        return out
 
 
 def load_pretrained_kitti(path: str, dev="cpu") -> PointPillars:
