@@ -35,3 +35,10 @@ def test_lateral_blocks_steering_towards_object():
     r = proper_response(_cmd(d=0.1), 0.0, 0.0, 1.9, 15.0, [side])
     assert r.lat_unsafe_right and r.cmd.delta <= 0.0
     assert d_lat_min(0.0, 0.0) >= RssParams().mu
+
+
+def test_d_lat_object_moving_towards_needs_more_gap():
+    static = d_lat_min(0.0, 0.0)
+    assert d_lat_min(0.0, 1.0) > static + 0.5          # object swerving towards ego
+    assert RssParams().mu <= d_lat_min(0.0, -1.0) < static  # moving away: smaller, never below mu
+    assert d_lat_min(1.0, 1.0) > d_lat_min(1.0, 0.0)

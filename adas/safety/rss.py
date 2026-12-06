@@ -8,7 +8,8 @@ response (the reference C++ library ad-rss-lib, LGPL-2.1, is not required; formu
              - [ v2*rho - a_lat*rho^2/2 - (v2 - rho*a_lat)^2/(2*b_lat) ]      (v1, v2 towards each other)
 
 Proper response: unsafe longitudinally -> brake at least b_min until the distance is safe again;
-unsafe laterally -> do not steer further towards the object. [SIM-CARLA, not validated]
+unsafe laterally -> do not steer further towards the object (it does not brake laterally or steer away: a
+conservative, partial response). [SIM-CARLA, not validated]
 Frame: path frame of the stack (s forward, l to the right, e_y > 0 right, delta > 0 right).
 """
 from __future__ import annotations
@@ -42,13 +43,12 @@ def d_lon_min(v_rear: float, v_front: float, p: RssParams = RssParams()) -> floa
 
 
 def d_lat_min(v1: float, v2: float, p: RssParams = RssParams()) -> float:
-    """Minimum safe lateral gap; v1, v2: lateral speeds of the two cars TOWARDS each other (+)."""
-    def stop(v: float, sign: float) -> float:
-        vr = v + sign * p.rho * p.a_max_lat
-        return v * p.rho + sign * 0.5 * p.a_max_lat * p.rho ** 2 + (vr * abs(vr)) / (2.0 * p.b_min_lat) \
-            if sign > 0 or vr > 0 else v * p.rho - 0.5 * p.a_max_lat * p.rho ** 2
-    d = p.mu + stop(v1, +1.0) - (stop(v2, -1.0) if v2 > p.rho * p.a_max_lat else 0.0)
-    return max(p.mu, d)
+    """Minimum safe lateral gap; v1, v2: lateral speeds of the two cars TOWARDS each other (+, negative = moving away).
+    Both cars may accelerate towards each other for rho and then brake at b_min_lat, so BOTH terms are added."""
+    def stop(v: float) -> float:
+        vr = max(0.0, v + p.rho * p.a_max_lat)
+        return v * p.rho + 0.5 * p.a_max_lat * p.rho ** 2 + vr * vr / (2.0 * p.b_min_lat)
+    return max(p.mu, p.mu + stop(v1) + stop(v2))
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +89,7 @@ def proper_response(cmd: ActuatorCmd, s_front: float, ego_l: float, ego_w: float
         if gap < p.lat_overlap_m and gap > -(o.length + p.lat_overlap_m) - 4.5 and not in_lane:
             toward_ego = (-v_l_ego if d_l > 0 else v_l_ego)       # ego lateral speed towards the object
             toward_obj = (-o.v_l if d_l > 0 else o.v_l)           # object lateral speed towards ego
-            dl = d_lat_min(max(0.0, toward_ego), max(0.0, toward_obj), p)
+            dl = d_lat_min(toward_ego, toward_obj, p)
             if lat_gap < dl:
                 if d_l > 0:
                     latr = True
