@@ -89,3 +89,22 @@ def test_verdict_and_not_implemented():
     assert pa.verdict(0.15, 0.15, higher_better=False) == "PASS"
     assert pa.verdict(1.0, 1.0, strict=True, higher_better=False) == "MISS"   # "< 1 %"
     assert pa.verdict(float("nan"), 0.8) == "NO-DATA"
+
+
+def test_acc_auto_resume_stop_go():
+    from dataclasses import replace
+    from adas.features.acc import AccConfig, AccMemory, AccMode, acc_step
+
+    def run(cfg, gap, n=15, v_lead=0.0):
+        mem = AccMemory(AccMode.STOP_GO)
+        for _ in range(n):
+            out, mem = acc_step(True, False, gap, 0.0, v_lead, False, mem, cfg)
+        return out.mode
+
+    base = AccConfig()
+    assert run(base, 30.0) is AccMode.STOP_GO                    # stuck without the flag
+    on = replace(base, auto_resume=True)
+    assert run(on, 30.0) is AccMode.FOLLOW                       # lead gone -> resumes
+    assert run(on, 4.2) is AccMode.STOP_GO                       # small gap -> held
+    assert run(on, 4.2, v_lead=2.0) is AccMode.FOLLOW            # lead pulling away
+    assert run(on, 30.0, n=5) is AccMode.STOP_GO                 # dwell not yet met

@@ -684,7 +684,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg = spec_config(spec)
         cfg = replace(cfg, stack=with_stack_flags(cfg.stack, args.j_kappa_cap, args.vru_caution,
                                                         args.lattice, args.perception_health,
-                                                        args.caution_after_cap, args.safe_stop_recover))
+                                                        args.caution_after_cap, args.safe_stop_recover,
+                                                        args.acc_auto_resume))
         rrd = None
         if not args.no_rerun and spec.tag not in written:
             written.add(spec.tag)

@@ -47,6 +47,9 @@ class AccConfig:
     v_stop: float = 0.3           # [m/s]
     a_hold: float = -1.5          # standstill hold [m/s^2]
     v_lead_go: float = 0.5        # lead speed that permits a resume [m/s]
+    auto_resume: bool = False     # opt-in: leave STOP_GO without a driver resume once the lead has left
+    auto_resume_margin: float = 3.0   # gap must exceed d_des + margin [m] (or lead moving)
+    auto_resume_ticks: int = 10   # ... for this many consecutive ticks (0.5 s at 20 Hz)
 
     def __post_init__(self) -> None:
         if not self.gaps:
@@ -65,6 +68,7 @@ class AccConfig:
 @dataclass(frozen=True, slots=True)
 class AccMemory:
     mode: AccMode = AccMode.OFF
+    go_ticks: int = 0             # consecutive ticks the auto-resume condition held
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,8 +101,14 @@ def acc_step(permitted: bool, degraded: bool, gap: float | None, v: float, v_lea
     stopped = v < cfg.v_stop and v_lead < cfg.v_stop
     if mem.mode is AccMode.STOP_GO:
         go = resume and v_lead > cfg.v_lead_go
+        ticks = 0
+        if cfg.auto_resume and not go:
+            left = v_lead > cfg.v_lead_go or gap > d_des + cfg.auto_resume_margin
+            ticks = mem.go_ticks + 1 if left else 0
+            go = ticks >= cfg.auto_resume_ticks
         if not go:
-            return AccOutput(AccMode.STOP_GO, cfg.a_hold, d_des, below_2s), AccMemory(AccMode.STOP_GO)
+            return (AccOutput(AccMode.STOP_GO, cfg.a_hold, d_des, below_2s),
+                    AccMemory(AccMode.STOP_GO, ticks))
         return AccOutput(AccMode.FOLLOW, a, d_des, below_2s), AccMemory(AccMode.FOLLOW)
     if stopped and gap < d_des + 2.0:
         return AccOutput(AccMode.STOP_GO, cfg.a_hold, d_des, below_2s), AccMemory(AccMode.STOP_GO)
