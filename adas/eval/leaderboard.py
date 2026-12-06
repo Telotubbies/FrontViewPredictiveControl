@@ -45,6 +45,13 @@ CONFIGS = {
           "--acc-auto-resume", "--lane-kappa-max", "0.25",
           "--so-opt", "gnss-bias", "--so-opt", "long-map-lane", "--so-opt", "light-strip"],
 }
+# DEPRECATED: A, B, C, F, R are kept so old result dirs stay readable. Use the two eval configs:
+#   SIM  = F (truth-assisted perception, the upper reference)
+#   REAL = R + the open-source components added by the REAL programme (sensors + HD map only).
+CONFIGS["SIM"] = list(CONFIGS["F"])
+CONFIGS["REAL"] = list(CONFIGS["R"]) + ["--so-opt", "ekf-robust", "--so-opt", "lidar-loc", "--so-opt", "rss"]
+DEPRECATED = ("A", "B", "C", "F", "R")
+DEFAULT_CONFIGS = ["SIM", "REAL"]
 COMMON = ["--lattice", "--perception-health", "--imm-tracker", "--vru-caution",
           "--j-kappa-cap", "2.5", "--lights", "--npc", "10"]
 MODEL = "~/fvpc_adas/models/yolo26n.pt"
@@ -161,13 +168,17 @@ def cmd_run(a) -> int:
     log = out / "progress.log"
     out.mkdir(parents=True, exist_ok=True)
     jobs = [(r, c) for c in a.configs for r in routes]
+    ran = 0
     for i, (r, c) in enumerate(jobs, 1):
+        if a.max_jobs and ran >= a.max_jobs:
+            return 75                    # the wrapper restarts CARLA (a long-lived server freezes its NPCs) and resumes
         d = out / c / r["id"]
         tries = d / "attempts"
         n = int(tries.read_text()) if tries.exists() else 0
         if (d / "run.npz").exists() or n >= 2:
             continue
         d.mkdir(parents=True, exist_ok=True)
+        ran += 1
         tries.write_text(str(n + 1))
         t0 = time.time()
         with (d / "stdout.log").open("w") as fh:
@@ -204,7 +215,7 @@ def cmd_summarize(a) -> int:
     with (out / "leaderboard.csv").open("w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["config", "route", "holdout", *RunScore.__dataclass_fields__])
-        for cfg in ("A", "B", "C", "F", "R"):
+        for cfg in (*DEFAULT_CONFIGS, *DEPRECATED):
             rows = load_scores(routes, out, cfg)
             for r, s in rows:
                 w.writerow([cfg, r["id"], r["holdout"], *asdict(s).values()])
@@ -239,10 +250,11 @@ def main(argv=None) -> int:
         p.add_argument("--routes", required=True)
         p.add_argument("--out", required=True)
     r = sub.choices["run"]
-    r.add_argument("--configs", nargs="+", default=["A", "B", "C"])
+    r.add_argument("--configs", nargs="+", default=DEFAULT_CONFIGS)
     r.add_argument("--host", default="127.0.0.1")
     r.add_argument("--port", type=int, default=2000)
     r.add_argument("--run-timeout", type=float, default=1500.0)
+    r.add_argument("--max-jobs", type=int, default=0, help="exit 75 after this many runs (wrapper restarts CARLA)")
     a = ap.parse_args(argv)
     return cmd_run(a) if a.cmd == "run" else cmd_summarize(a)
 

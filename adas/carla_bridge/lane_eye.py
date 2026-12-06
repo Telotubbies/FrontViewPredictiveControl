@@ -24,8 +24,9 @@ T_REACQUIRE = 0.5              # [s] a track older than this no longer guides th
 
 class LaneEye:
     def __init__(self, rig: SensorRig, p: VehicleParams,
-                 cfg: LaneCamConfig = LaneCamConfig()) -> None:
+                 cfg: LaneCamConfig = LaneCamConfig(), points_fn=None) -> None:
         self.rig, self._p, self._cfg = rig, p, cfg
+        self._points_fn = points_fn            # learned marking front end (perception/lane_learned.py)
         self._track = LaneTrack()
         self.trace: list[tuple[float, ...]] = []        # one CAM_COLUMNS row per call
         self.prior_guided = False      # the last look() was guided by the HD-map prior, not by the own track
@@ -46,7 +47,7 @@ class LaneEye:
         self.prior_guided = guide is None and prior is not None
         if guide is None and prior is not None:
             guide, cfg = prior, replace(self._cfg, jump_ey=1.2, jump_epsi=0.2, jump_kappa=0.03)
-        est = None if image is None else detect_lane(image.rgb, t, cfg, guide)
+        est = None if image is None else detect_lane(image.rgb, t, cfg, guide, self._points_fn)
         self._track = track_lane(est, pred, t, v, delta, self._p)
         ms = 1e3 * (time.perf_counter() - start)
         self.trace.append((0.0, math.nan, math.nan, math.nan, ms) if est is None

@@ -430,12 +430,16 @@ def _drive_sensor_only(sess, world, path, setup, cfg, run_log, start):
     stack = replace(run_stack(cfg), measure_compute=False)
     rig = so.SensorOnlyRig(sess, SensorConfig(dt=cfg.dt))
     try:
-        eye = LaneEye(rig, cfg.stack.p)
+        opts = so.SoOptions.from_names(cfg.so_opts)
+        eye = LaneEye(rig, cfg.stack.p, points_fn=so.make_lane_points_fn() if opts.lane_net else None)
         heads = so.light_heads(sess.map, route_lights(path, start, walk=cfg.path_ds)) \
             if cfg.lights else {}
         oracle = so.TruthOracle(sess, world, path, cfg.stack.p)
+        lloc, lodo = so.make_lidar_loc(sess.map_name, opts)
+        pp = so.make_pp_detector() if opts.pp_det else None
+        lc = so.LaneChangeTable.build(path, sess.map, sess.carla) if opts.map_lane_change else None
         return so.drive(sess, world, path, setup, stack, cfg, run_log, rig, eye, oracle, heads,
-                        opts=so.SoOptions.from_names(cfg.so_opts))
+                        opts=opts, lloc=lloc, lodo=lodo, pp=pp, lc_table=lc)
     finally:
         errs = rig.close()
         if errs:

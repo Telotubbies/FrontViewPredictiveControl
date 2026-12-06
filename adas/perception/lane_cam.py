@@ -108,10 +108,10 @@ def _near(e: LaneEstimate, ref: LaneEstimate, cfg: LaneCamConfig) -> bool:
 
 
 def detect_lane(rgb: np.ndarray, t: float, cfg: LaneCamConfig = LaneCamConfig(),
-                tracked: LaneEstimate | None = None) -> LaneEstimate | None:
+                tracked: LaneEstimate | None = None, points_fn=None) -> LaneEstimate | None:
     """The lane around the vehicle at the rear axle, None when the markings do not support one.
     With a tracked lane the fit starts from it and a result that jumps away is rejected."""
-    px, py = marking_points(rgb, cfg)
+    px, py = (points_fn or marking_points)(rgb, cfg)
     starts = [(c0, 0.0, k) for c0 in cfg.starts_c0 for k in cfg.starts_kappa]
     if tracked is not None:
         starts = [(-tracked.e_y, -math.tan(tracked.e_psi), tracked.kappa)]
