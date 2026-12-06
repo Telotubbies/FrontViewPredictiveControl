@@ -160,6 +160,7 @@ class StackConfig:
     signals_enabled: bool = False             # opt-in stop at red/yellow (simulator truth)
     signal: SignalConfig = SignalConfig()
     vru_caution: bool = False                 # opt-in speed cap near narrow road users at the lane edge
+    caution_after_cap: bool = False           # opt-in: caution a_ff judged after the lattice cap (no standstill deadlock)
     lattice_enabled: bool = False            # opt-in Frenet lattice: v_target cap + evasive offset
     lattice: LatticeConfig = LATTICE_80
     health_enabled: bool = False             # opt-in perception health -> degrade / MRM path
@@ -507,12 +508,22 @@ def _speed_chain(state: SupState, v_set: float, path: Path, s: float, v: float,
     v_target = target_speed(v_set_eff, v_limit, cap)
     binds = cap <= min(v_set_eff, v_limit if v_limit is not None else math.inf)
     a_ff_use = a_ff if binds else 0.0
-    if caut is not None:                           # VRU caution cap (opt-in)
-        binds_c = caut.v_cap < v_target
+    if caut is not None and cfg.caution_after_cap:
+        # Standstill-deadlock fix: the caution feed-forward (a_ff < 0) is only valid while the
+        # caution cap is the binding one AFTER the lattice cap, and never once the reference is
+        # already at/below the target (a_ff would hold v_ref at 0 forever, e.g. v_target 0.3).
         v_target = min(v_target, caut.v_cap)
-        a_ff_use = min(a_ff_use, caut.a_ff if binds_c else 0.0)
-    if cap_fn is not None:                         # lattice speed cap (opt-in, never raises)
-        v_target = min(v_target, cap_fn(v_target))
+        if cap_fn is not None:
+            v_target = min(v_target, cap_fn(v_target))
+        if caut.v_cap <= v_target and ref.v_ref > v_target:
+            a_ff_use = min(a_ff_use, caut.a_ff)
+    else:
+        if caut is not None:                       # VRU caution cap (opt-in)
+            binds_c = caut.v_cap < v_target
+            v_target = min(v_target, caut.v_cap)
+            a_ff_use = min(a_ff_use, caut.a_ff if binds_c else 0.0)
+        if cap_fn is not None:                     # lattice speed cap (opt-in, never raises)
+            v_target = min(v_target, cap_fn(v_target))
     ref = speed_ref_step(ref, v_target, cfg.dt, planner, a_ff_use)
     cmd, ctl = speed_step(ref.v_ref, ref.a_ref, v, cfg.dt, ctl, cfg.p, cfg.speed_ctl)
     return cmd.accel, ref, ctl, v_target

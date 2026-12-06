@@ -681,6 +681,12 @@ def add_stack_flags(parser: argparse.ArgumentParser) -> None:
                         help="curvature-change speed cap [m/s^3] (off by default; 2.5 proposed)")
     parser.add_argument("--vru-caution", action="store_true",
                         help="cap speed near narrow road users at the lane edge")
+    parser.add_argument("--caution-after-cap", action="store_true",
+                        help="VRU caution feed-forward judged after the lattice cap (fixes the "
+                             "standstill deadlock)")
+    parser.add_argument("--safe-stop-recover", type=float, default=0.0, metavar="S",
+                        help="auto-reset SAFE_STOP -> STANDBY after S s of continuous health "
+                             "(off by default; 3.0 proposed)")
     parser.add_argument("--lattice", action="store_true",
                         help="Frenet lattice planner: speed cap + evasive lateral offset")
     parser.add_argument("--perception-health", action="store_true",
@@ -689,8 +695,14 @@ def add_stack_flags(parser: argparse.ArgumentParser) -> None:
 
 def with_stack_flags(stack: StackConfig, j_kappa_cap: float | None,
                      vru_caution: bool, lattice: bool = False,
-                     perception_health: bool = False) -> StackConfig:
+                     perception_health: bool = False, caution_after_cap: bool = False,
+                     safe_stop_recover: float = 0.0) -> StackConfig:
     """Apply the opt-in stack flags (off = the config unchanged)."""
+    if caution_after_cap:
+        stack = replace(stack, caution_after_cap=True)
+    if safe_stop_recover > 0.0:
+        stack = replace(stack, supervisor=replace(stack.supervisor,
+                                                  t_safe_stop_recover=safe_stop_recover))
     if lattice:
         stack = replace(stack, lattice_enabled=True)
     if perception_health:
@@ -772,7 +784,8 @@ def main(argv: list[str] | None = None) -> int:
                   object_source=args.object_source, cam_drop_every=args.cam_drop_every,
                   path_length=args.path_length,
                   stack=with_stack_flags(StackConfig(), args.j_kappa_cap, args.vru_caution,
-                                         args.lattice, args.perception_health))
+                                         args.lattice, args.perception_health,
+                                         args.caution_after_cap, args.safe_stop_recover))
     out = FsPath(args.out) if args.out else _default_out_dir()
     rrd = None if args.rerun is None else (out / "run.rrd" if args.rerun is True
                                            else FsPath(args.rerun))

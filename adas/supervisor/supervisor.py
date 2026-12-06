@@ -26,6 +26,7 @@ class SupervisorConfig:
     t_init: float = 5.0
     v_engage_max: float = 16.7
     t_hyst: float = 1.0
+    t_safe_stop_recover: float = 0.0   # opt-in (0 = off): see compute_guards
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +63,16 @@ def compute_guards(inp: SupervisorInputs, mem: SupervisorMemory, dt: float,
     t_stopped = mem.t_stopped + dt if inp.v < cfg.v_stop else 0.0
     t_in_state = mem.t_in_state + dt
     h_ok = t_healthy >= cfg.t_hyst - 1e-9
+    # Opt-in SAFE_STOP recovery. T11 (SAFE_STOP -> STANDBY) needs an explicit driver reset, which
+    # an automated harness never sends, so a transient lane fault (e.g. one implausible lane
+    # estimate while stopped) latched SAFE_STOP for the rest of the run. With
+    # t_safe_stop_recover > 0 the reset is synthesised once health has been OK, lane confidence
+    # >= c_hi and no solver failures have held CONTINUOUSLY for that long (hysteresis, default
+    # suggestion 3 s > t_hyst). It only re-uses T11 (-> STANDBY, requires h_ok); re-engagement
+    # still needs the normal engage_request + c_engage + v_engage_max conditions (T4), so
+    # recovery is never more permissive than a fresh start. Any fault restarts the timer.
+    auto_reset = (cfg.t_safe_stop_recover > 0.0 and mem.state is SupState.SAFE_STOP
+                  and t_recovered >= cfg.t_safe_stop_recover - 1e-9)
     d = inp.driver
     g = Guards(
         end_or_quit=inp.end_or_quit,
@@ -89,7 +100,7 @@ def compute_guards(inp: SupervisorInputs, mem: SupervisorMemory, dt: float,
         recovered_held=t_recovered >= cfg.t_hyst - 1e-9,
         driver_takeover=d.takeover,
         stopped_held=t_stopped >= cfg.t_stop - 1e-9,
-        reset_to_standby=d.reset_to_standby,
+        reset_to_standby=d.reset_to_standby or auto_reset,
         loc_lost=h.loc_lost,
     )
     return g, replace(mem, t_in_state=t_in_state, t_healthy=t_healthy, t_recovered=t_recovered,
