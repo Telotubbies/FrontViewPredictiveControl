@@ -29,8 +29,9 @@ MAP_LANE_S = 8.0          # [s] how long the HD-map lane may replace a blind cam
 MAP_LANE_CONF = 0.7
 HEAD_Z = 3.2              # [m] signal head height above the road (the map's z/height are mesh offsets)
 HEAD_DZ = (0.0, -0.4, 0.4, -0.8, 0.8)
-EDGE_STATIC_L = 1.5        # [m] a static vehicle-sized object further off the path is not a hazard
-PED_STATIC_L = 1.3         # [m] static pedestrian-sized objects further off the path are ignored
+OBJ_LAT_GATE = 1.6         # [m] only objects within this lateral distance of the ego centreline feed the stack
+EDGE_STATIC_L = 1.3        # [m] a static vehicle-sized object further off the path is not a hazard
+PED_STATIC_L = 1.1         # [m] static pedestrian-sized objects further off the path are ignored
 
 
 class TruthLeakError(RuntimeError):
@@ -347,8 +348,8 @@ class ObjectTracker:
         self.tracks: list[_Track] = []
         self._next = 1
 
-    def update(self, meas: list[tuple[float, float, float, float, ObjectKind, float | None]]
-               ) -> tuple[ActorTruth, ...]:
+    def update(self, meas: list[tuple[float, float, float, float, ObjectKind, float | None]],
+               ego_l: float = 0.0) -> tuple[ActorTruth, ...]:
         """meas: (s_rear, l, length, width, kind, v_abs_or_None). Returns confirmed tracks."""
         used = set()
         for tr in self.tracks:
@@ -380,16 +381,16 @@ class ObjectTracker:
         return tuple(ActorTruth(t.tid, t.s, t.l, t.v, 0.0, t.length, max(t.width, 0.5), t.kind,
                                 t.v_l if abs(t.v_l) < 3.0 else 0.0)
                      for t in self.tracks if t.hits >= self.confirm and t.miss <= 2
-                     and self._relevant(t))
+                     and self._relevant(t, ego_l))
 
     @staticmethod
-    def _relevant(t: "_Track") -> bool:
+    def _relevant(t: "_Track", ego_l: float = 0.0) -> bool:
         """A narrow static thing at the lane edge (post, hydrant, bin) is not a hazard; a
         pedestrian-sized object is kept when it is inside the path or moving."""
         static = abs(t.v) < 0.4 and abs(t.v_l) < 0.3
         if t.kind is not ObjectKind.PEDESTRIAN:
-            return not (static and abs(t.l) > EDGE_STATIC_L)
-        return abs(t.l) < PED_STATIC_L or abs(t.v) > 0.4 or abs(t.v_l) > 0.3
+            return not (static and abs(t.l - ego_l) > EDGE_STATIC_L)
+        return abs(t.l - ego_l) < PED_STATIC_L or abs(t.v) > 0.4 or abs(t.v_l) > 0.3
 
 
 def corridor_measurements(clusters: list[Cluster], radar: np.ndarray, pose: tuple[float, float, float],
@@ -702,7 +703,11 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
             dbg = (cls, gz)
             meas = corridor_measurements(cls, radar,
                                          (plant.x, plant.y, plant.psi), path, st.s_hint, v)
-            actors = st.tracker.update(meas)
+            actors = tuple(a for a in st.tracker.update(meas, inp.rear.e_y)
+                           if abs(a.l - inp.rear.e_y) < OBJ_LAT_GATE)
+        if image is not None and os.environ.get("SO_DEBUG_K") == str(k):
+            np.savez(f"{os.environ['SO_DEBUG_DIR']}/frame_{k}.npz", rgb=image.rgb, lidar=image.lidar,
+                     pose=np.array([plant.x, plant.y, plant.psi]))
         signals = (read_lights(heads, st, image, (plant.x, plant.y, plant.psi), s_front,
                                cfg.stack.signal.d_look, cam) if heads else ())
         obs = WorldObs(

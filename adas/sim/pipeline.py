@@ -162,6 +162,8 @@ class StackConfig:
     vru_caution: bool = False                 # opt-in speed cap near narrow road users at the lane edge
     caution_after_cap: bool = False           # opt-in: caution a_ff judged after the lattice cap (no standstill deadlock)
     lattice_enabled: bool = False            # opt-in Frenet lattice: v_target cap + evasive offset
+    pjso: bool = False                       # opt-in: piecewise-jerk QP smooths the lattice v / l references
+    prediction: bool = False                 # opt-in: multi-modal predicted obstacles in the lattice check
     lattice: LatticeConfig = LATTICE_80
     health_enabled: bool = False             # opt-in perception health -> degrade / MRM path
     health: HealthConfig = HealthConfig()
@@ -462,12 +464,64 @@ def _merge_loc_health(health: Health, lh: LocHealth | None) -> Health:
                    reasons=health.reasons + lh.reasons)
 
 
+LANE_OFFSETS = (0.0, 3.5, -3.5)   # [m] path-frame lane centres (y right) the predictor may follow
+
+
+def lattice_obstacles(actors, cfg: StackConfig) -> list:
+    """Obstacles of the lattice collision check. Default: constant velocity (two-point mode).
+    With cfg.prediction: the multi-modal adas.prediction.predict modes (IDM lane following on the
+    ego / adjacent lanes + CTRV, pedestrians CV) in the path frame; a collision with ANY mode counts."""
+    if not cfg.prediction:
+        grid = np.array([0.0, max(cfg.lattice.horizons)])
+        return [Obstacle((ObsMode(grid, a.s_rear + 0.5 * a.length + a.v * grid,
+                                  a.l + a.v_l * grid, 0.5 * a.length, 0.5 * a.width),))
+                for a in actors]
+    from types import SimpleNamespace
+    from adas.core.types import ObjectKind
+    from adas.perception.ai_detector import ObjClass
+    from adas.prediction.predict import predict
+    horizon = max(cfg.lattice.horizons)
+    out = []
+    for a in actors:
+        sc = a.s_rear + 0.5 * a.length
+        track = SimpleNamespace(
+            x=sc, y=a.l, vx=a.v, vy=a.v_l, yaw_rate=0.0,
+            cls=ObjClass.PEDESTRIAN if a.kind is ObjectKind.PEDESTRIAN else ObjClass.CAR)
+        lanes = [np.array([[sc - 30.0, off], [sc + 400.0, off]]) for off in LANE_OFFSETS]
+        modes = predict(track, lanes, horizon=horizon, dt=0.1)
+        out.append(Obstacle(tuple(
+            ObsMode(np.concatenate([[0.0], m.t]), np.concatenate([[sc], m.xy[:, 0]]),
+                    np.concatenate([[a.l], m.xy[:, 1]]), 0.5 * a.length, 0.5 * a.width)
+            for m in modes)))
+    return out
+
+
+def lattice_refs(best, pjso: bool) -> tuple[float, float]:
+    """(v at LATTICE_V_AT, l at LATTICE_L_AT) of the best lattice trajectory. With pjso the speed
+    and lateral profiles are first smoothed by the piecewise-jerk QPs (OSQP) inside the lattice's
+    own corridor; a failed QP falls back to the raw trajectory."""
+    v_at, l_at = float(np.interp(LATTICE_V_AT, best.t, best.v)), float(np.interp(LATTICE_L_AT, best.t, best.l))
+    if not pjso or len(best.t) < 3:
+        return v_at, l_at
+    from adas.planning.pjso import smooth_path, smooth_speed
+    t = np.asarray(best.t, float)
+    s_pos = np.asarray(best.s, float)
+    sp = smooth_speed(t, s_pos + 5.0, np.maximum(s_pos[0], s_pos - 5.0), best.v, float(np.max(best.v)) + 0.5,
+                      (-8.0, 3.0), (-6.0, 4.0), (float(s_pos[0]), float(best.v[0]), float(best.a[0])),
+                      {"v": 1.0, "a": 2.0, "jerk": 5.0, "s": 0.0})
+    if sp.dx is not None:
+        v_at = float(np.interp(LATTICE_V_AT, t, np.maximum(sp.dx, 0.0)))
+    lat = np.asarray(best.l, float)
+    lp = smooth_path(t, lat, np.full_like(lat, lat.min() - 0.2), np.full_like(lat, lat.max() + 0.2),
+                     (float(lat[0]), 0.0, 0.0), {"dl_max": 2.0, "ddl_max": 4.0, "dddl_max": 8.0})
+    if lp.x is not None:
+        l_at = float(np.interp(LATTICE_L_AT, t, lp.x))
+    return v_at, l_at
+
+
 def _lattice_best(obs: WorldObs, cfg: StackConfig, v_ref: float, d_lane: float):
     """Best lattice trajectory (None = infeasible). Actors move at constant velocity."""
-    grid = np.array([0.0, max(cfg.lattice.horizons)])
-    obstacles = [Obstacle((ObsMode(grid, a.s_rear + 0.5 * a.length + a.v * grid,
-                                   a.l + a.v_l * grid, 0.5 * a.length, 0.5 * a.width),))
-                 for a in obs.actors]
+    obstacles = lattice_obstacles(obs.actors, cfg)
     lcfg = replace(cfg.lattice, d_ends=tuple(d_lane + d for d in cfg.lattice.d_ends))
     s0 = 0.5 * (obs.s_front + obs.s_back)
     return lattice_plan(State0(s0, obs.v, 0.0, obs.ego_l, 0.0, 0.0), v_ref, d_lane, obstacles,
@@ -744,13 +798,13 @@ def stack_step(obs: WorldObs, mem: StackMemory, setup: StackSetup, cfg: StackCon
 
     def lattice_cap(v_ref: float) -> float:
         best[:] = [_lattice_best(obs, cfg, v_ref, beh.out.target_offset if beh.out else 0.0)]
-        return v_ref if best[0] is None else float(np.interp(LATTICE_V_AT, best[0].t, best[0].v))
+        return v_ref if best[0] is None else lattice_refs(best[0], cfg.pjso)[0]
 
     lon = _longitudinal(state, objs, kappa_est, loc, obs, meas, est_ctl, mem, setup, cfg, caut,
                         lattice_cap if cfg.lattice_enabled else None)
     new_lat_ref = 0.0
     if best and best[0] is not None and beh.out is None and abs(best[0].d_end) > 1e-6:
-        new_lat_ref = float(np.interp(LATTICE_L_AT, best[0].t, best[0].l))
+        new_lat_ref = lattice_refs(best[0], cfg.pjso)[1]
     delta_driver, lka_mem = _lka(state, lon, est_ctl, lat, obs, ovr.override, mem.lka_mem, cfg)
     rmf = hmi.request_rmf or (mem.rmf_latched and state in (S.MRM, S.SAFE_STOP))
     latched = rmf and state not in (S.INIT, S.STANDBY, S.FAULT)

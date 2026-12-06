@@ -39,7 +39,7 @@ CONFIGS = {
           "--can-drop-every", "7", "--cam-drop-every", "100"],
     # F = A + the opt-in fixes that exist so far (truth-assisted perception, like A).
     "F": ["--caution-after-cap", "--safe-stop-recover", "3.0", "--acc-auto-resume",
-          "--lane-kappa-max", "0.25"],
+          "--lane-kappa-max", "0.25", "--prediction", "--pjso"],
     # R = real car: GNSS/IMU/wheel speed/camera/LiDAR/radar + HD map only, no simulator truth.
     "R": ["--sensor-only", "--caution-after-cap", "--safe-stop-recover", "3.0",
           "--acc-auto-resume", "--lane-kappa-max", "0.25"],

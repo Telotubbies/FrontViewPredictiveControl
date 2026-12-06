@@ -720,6 +720,11 @@ def add_stack_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--lane-kappa-max", type=float, default=None, metavar="K",
                         help="M3 lane plausibility |kappa| bound [1/m] (default 0.1; Town01 has "
                              "real 0.15 corners that the default rejects as implausible)")
+    parser.add_argument("--prediction", action="store_true",
+                        help="lattice collision check uses multi-modal predicted obstacles "
+                             "(IDM lane following / CTRV / CV pedestrians), not constant velocity")
+    parser.add_argument("--pjso", action="store_true",
+                        help="piecewise-jerk QPs (OSQP) smooth the lattice speed / lateral references")
     parser.add_argument("--sensor-only", action="store_true",
                         help="config R: no simulator truth in the loop (GNSS+IMU+wheel EKF, lane "
                              "camera, LiDAR+radar objects, camera traffic lights, HD-map path)")
@@ -756,6 +761,10 @@ def with_extra_flags(stack: StackConfig, args: argparse.Namespace) -> StackConfi
     k = getattr(args, "lane_kappa_max", None)
     if k is not None:
         stack = replace(stack, monitors=replace(stack.monitors, kappa_max=k))
+    if getattr(args, "prediction", False):
+        stack = replace(stack, prediction=True)
+    if getattr(args, "pjso", False):
+        stack = replace(stack, pjso=True)
     return stack
 
 
