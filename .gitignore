@@ -133,3 +133,6 @@ metrics_output/
 __pycache__/
 *.engine
 *.pt
+
+# Curated demo media (small, committed on purpose)
+!docs/media/**
