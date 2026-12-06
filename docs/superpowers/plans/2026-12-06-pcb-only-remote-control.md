@@ -6,7 +6,7 @@ that session from anywhere through Claude Remote Control. PC A becomes
 optional: a viewer or a spare.
 
 **State on 2026-12-06:**
-- Branch `project-ADAS` is pushed at `da9dadc`.
+- Branch `adas` is pushed at `da9dadc`.
 - PC B has `git` and Python 3.12 (`~/fvpc_adas_venv`), but no `node`,
   `tmux` or `claude`.
 - `~/fvpc_adas` on PC B is a tar-synced copy, not a git clone.
@@ -36,7 +36,7 @@ optional: a viewer or a spare.
 ```bash
 ssh tg@192.168.110.104
 cd ~/fvpc_adas
-git clone -b project-ADAS https://github.com/Telotubbies/FrontViewPredictiveControl.git repo
+git clone -b adas https://github.com/Telotubbies/FrontViewPredictiveControl.git repo
 ln -s ~/fvpc_adas/models repo/models   # pretrained weights/engines stay outside git
 ```
 - Work only in `~/fvpc_adas/repo`.
