@@ -478,7 +478,7 @@ def _run_columns(run_log: RunLog, vru: VruRig | None, end: str,
     cols["route"] = np.array([str(run_log.meta.get("route", ""))], dtype=object)
     cols["steer_source"] = np.array([str(run_log.meta.get("steer_source", ""))], dtype=object)
     cols["npc_spawned"] = np.array([float(run_log.meta.get("npc", 0))], dtype=float)
-    cols["loc_mode"] = np.array([cfg.loc], dtype=object)
+    cols["loc_mode"] = np.array(["sensor-ekf" if cfg.sensor_only else cfg.loc], dtype=object)
     cols["vru"] = np.array([cfg.vru], dtype=object)
     cols["seed"] = np.array([cfg.seed], dtype=float)
     cols["weather"] = np.array([cfg.weather or "server"], dtype=object)
@@ -634,6 +634,10 @@ def loc_report(cols: dict[str, np.ndarray]) -> str:
     fraction. GT-mode runs have no EKF and say so."""
     var = np.asarray(cols.get("loc_var_s", []), dtype=float)
     s_true = np.asarray(cols.get("s", []), dtype=float)
+    if "so_gt_s" in cols:        # config R: the station is the sensor EKF's, the truth is only logged
+        err = np.asarray(cols["so_est_s"], float) - np.asarray(cols["so_gt_s"], float)
+        return (f"loc: sensor EKF (GNSS+IMU+wheel+lane camera, HD map); station error "
+                f"RMS {float(np.sqrt(np.mean(err ** 2))):.2f} m, max {float(np.abs(err).max()):.2f} m")
     if s_true.size == 0 or not np.any(var > 0.0):
         return "loc: ground truth at the true station (loc_mode=gt, no EKF)"
     m = var > 0.0
@@ -727,6 +731,11 @@ def add_stack_flags(parser: argparse.ArgumentParser) -> None:
                              "(IDM lane following / CTRV / CV pedestrians), not constant velocity")
     parser.add_argument("--pjso", action="store_true",
                         help="piecewise-jerk QPs (OSQP) smooth the lattice speed / lateral references")
+    parser.add_argument("--legal-speed-cap", action="store_true",
+                        help="hard speed cap from RulesConfig.v_legal_max (use with --signs)")
+    parser.add_argument("--behavior", action="store_true",
+                        help="tactical planner: overtake / lane change (needs truth lane-change "
+                             "permission; not supported with --sensor-only)")
     parser.add_argument("--sensor-only", action="store_true",
                         help="config R: no simulator truth in the loop (GNSS+IMU+wheel EKF, lane "
                              "camera, LiDAR+radar objects, camera traffic lights, HD-map path)")
@@ -769,6 +778,10 @@ def with_extra_flags(stack: StackConfig, args: argparse.Namespace) -> StackConfi
         stack = replace(stack, prediction=True)
     if getattr(args, "pjso", False):
         stack = replace(stack, pjso=True)
+    if getattr(args, "legal_speed_cap", False):
+        stack = replace(stack, legal_speed_cap=True)
+    if getattr(args, "behavior", False):
+        stack = replace(stack, behavior_enabled=True)
     return stack
 
 

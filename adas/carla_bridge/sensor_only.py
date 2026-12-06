@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -27,6 +28,7 @@ log_ = logging.getLogger("adas.carla_bridge.sensor_only")
 MAP_LANE_S = 8.0          # [s] how long the HD-map lane may replace a blind camera
 MAP_LANE_S_LONG = 25.0     # [s] same with the long-map-lane opt-in (junctions without markings)
 MAP_LANE_CONF = 0.7
+FAR_X_MIN = 30.0           # [m] radar-only measurements start here (the LiDAR is thin beyond)
 HEAD_Z = 3.2              # [m] signal head height above the road (the map's z/height are mesh offsets)
 STRIP_MIN_DEPTH = 9.0      # [m] closer than this the head leaves the image
 HEAD_Z_MIN, HEAD_Z_MAX = 2.0, 7.0   # [m] plausible signal head heights over the road
@@ -40,7 +42,7 @@ EDGE_STATIC_L = 1.3        # [m] a static vehicle-sized object further off the p
 PED_STATIC_L = 1.1         # [m] static pedestrian-sized objects further off the path are ignored
 
 
-SO_OPTS = ("gnss-bias", "long-map-lane", "light-strip")
+SO_OPTS = ("gnss-bias", "long-map-lane", "light-strip", "radar-far", "own-track-lane")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,8 @@ class SoOptions:
     """Opt-in switches of the config R front end (all off = the previous behaviour)."""
     gnss_bias: bool = False        # GNSS Gauss-Markov bias as EKF states
     light_strip: bool = False      # traffic light colour by a haze-robust lit-lamp strip search (any head height)
+    radar_far: bool = False        # radar-only vehicle measurements beyond 30 m where the LiDAR is thin
+    own_track_lane: bool = False   # the lane camera updates the EKF only when it is guided by its own track (a prior-guided fit echoes the prior)
     long_map_lane: bool = False    # the HD-map lane carries a blind camera for MAP_LANE_S_LONG, not MAP_LANE_S
 
     @staticmethod
@@ -110,6 +114,17 @@ class GuardedWorld:
         if name in ("_truth", "_all_actors", "_solid_lines", "actors", "session", "vru"):
             raise TruthLeakError(f"sensor-only: loop touched world.{name}")
         return getattr(self._w, name)
+
+
+@dataclass(frozen=True, slots=True)
+class _ScenarioTick:
+    """What the scenario rigs (VRU trigger, lead brake) read of the ego: truth, but they actuate
+    the other actors only; nothing here reaches the driving stack."""
+    t: float
+    s_front: float
+    s_back: float
+    ego_l: float
+    v: float
 
 
 @dataclass
@@ -381,6 +396,45 @@ def radar_xyv(det: np.ndarray, mount_x: float = 0.0) -> np.ndarray:
     return np.c_[mount_x + d * np.cos(alt) * np.cos(az), d * np.cos(alt) * np.sin(az), v]
 
 
+def radar_far_measurements(det: np.ndarray, near_meas_xy: list, pose: tuple[float, float, float],
+                           path: Path, s_hint: float, v_ego: float, mount_x: float = 2.3,
+                           mount_z: float = 0.6, x_min: float = FAR_X_MIN, l_max: float = 2.0,
+                           cell: float = 2.5, min_pts: int = 2) -> list:
+    """Vehicle-sized measurements from radar-only returns beyond the LiDAR's reliable range.
+
+    det: raw (n,4) [vel_towards, azimuth, altitude, depth]. Returns inside the lane corridor
+    that are not overhead (|z| < 2.2 m) are grouped on a coarse grid; a group of min_pts or more
+    that no LiDAR cluster explains (near_meas_xy: ego-frame (x, y) of those) becomes a vehicle
+    measurement with its radar absolute speed. Static far returns count only inside the lane.
+    """
+    if len(det) == 0:
+        return []
+    v, az, alt, d = det[:, 0], det[:, 1], det[:, 2], det[:, 3]
+    x = mount_x + d * np.cos(alt) * np.cos(az)
+    y = d * np.cos(alt) * np.sin(az)
+    z = mount_z + d * np.sin(alt)
+    keep = (x >= x_min) & (np.abs(y) < l_max + 1.0) & (np.abs(z) < 2.2)
+    for nx, ny in near_meas_xy:
+        keep &= np.hypot(x - nx, y - ny) > 4.0
+    pts = np.c_[x[keep], y[keep], v[keep]]
+    out = []
+    for idx in grid_clusters(pts[:, :2], cell=cell, min_pts=min_pts):
+        c = pts[idx]
+        i = int(np.argmin(c[:, 0]))
+        wx, wy = _to_world(pose, float(c[i, 0]), float(c[i, 1]))
+        f = path.project(wx, wy, pose[2], s_hint)
+        vabs = float(v_ego + np.median(c[:, 2]))
+        if abs(f.e_y) > l_max or (abs(vabs) < 0.5 and abs(f.e_y) > 1.2):
+            continue
+        out.append((f.s, f.e_y, 4.5, 1.8, ObjectKind.VEHICLE, vabs))
+    return out
+
+
+def _to_world(pose: tuple[float, float, float], x: float, y: float) -> tuple[float, float]:
+    c, s_ = math.cos(pose[2]), math.sin(pose[2])
+    return pose[0] + c * x - s_ * y, pose[1] + s_ * x + c * y
+
+
 @dataclass
 class _Track:
     tid: int
@@ -594,7 +648,7 @@ class SensorOnlyState:
     zupt: bool = True
     extra: dict = field(default_factory=lambda: {k: [] for k in
                         ("gt_s", "gt_e_y", "gt_psi_err", "est_s", "est_e_y", "est_x_err",
-                         "gt_light", "est_light", "n_obj", "n_gt_obj", "gnss_err", "imu_a", "imu_r", "wheel_v", "v_gt", "obj_gap", "obj_l", "obj_w", "obj_v", "lane_ok", "cam_ey", "cam_epsi", "ekf_bias", "clusters", "ground_z", "tracks", "gt_e_psi", "est_e_psi")})
+                         "gt_light", "est_light", "n_obj", "n_gt_obj", "gnss_err", "imu_a", "imu_r", "wheel_v", "v_gt", "obj_gap", "obj_l", "obj_w", "obj_v", "lane_ok", "cam_ey", "cam_epsi", "ekf_bias", "clusters", "ground_z", "tracks", "gt_e_psi", "est_e_psi", "t_lane_ms", "t_obj_ms", "t_light_ms", "t_stack_ms", "t_loop_ms")})
 
 
 def lidar_to_ego(scan: np.ndarray, lidar_z: float) -> np.ndarray:
@@ -710,6 +764,7 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
     t_cam = -1e9
     for k in range(max(1, int(math.floor(cfg.seconds / dt + 1e-9)))):
         t = k * dt
+        t_iter = time.perf_counter()
         frame = ls.frame()
         imu = rig.imu(frame) if k > 0 else None
         fix_xy = rig.gnss_xy(frame) if k > 0 else None
@@ -744,9 +799,11 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
         if eye is not None:                      # HD-map lane at the localized pose guides the camera
             fm = path.project(float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2]), st.s_hint)
             prior = LaneEstimate(fm.e_y, fm.e_psi, fm.kappa, 3.5, 0.5, t)
+        tm0 = time.perf_counter()
         lane = eye.look(frame, t, v, delta, prior) if eye is not None else None
+        tm1 = time.perf_counter()
         if lane is not None and lane.valid and lane.confidence >= 0.4:
-            if v_w >= LANE_UPD_V:
+            if v_w >= LANE_UPD_V and not (opts.own_track_lane and eye.prior_guided):
                 ekf.update_lane(lane.e_y, lane.e_psi, path, st.s_hint)
             t_cam = t
         lane_cam = lane
@@ -774,8 +831,14 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
             dbg = (cls, gz)
             meas = corridor_measurements(cls, radar,
                                          (plant.x, plant.y, plant.psi), path, st.s_hint, v)
+            if opts.radar_far:
+                raw = rig.radar(frame)
+                meas += radar_far_measurements(raw if raw is not None else np.zeros((0, 4)),
+                                               [(c.x, c.y) for c in cls],
+                                               (plant.x, plant.y, plant.psi), path, st.s_hint, v)
             actors = tuple(a for a in st.tracker.update(meas, inp.rear.e_y)
                            if abs(a.l - inp.rear.e_y) < OBJ_LAT_GATE)
+        tm2 = time.perf_counter()
         signals = (read_lights(heads, st, image, (plant.x, plant.y, plant.psi), s_front,
                                cfg.stack.signal.d_look, cam, opts.light_strip) if heads else ())
         obs = WorldObs(
@@ -784,7 +847,9 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
             ego_l=inp.rear.e_y, collided=False, driver=DriverInput(engage_request=True),
             delta_driver=0.0, a_driver=DRIVER_SPEED_GAIN * (v0 - v), v_y_rear=0.0,
             solid_left=True, solid_right=True, camera=True, lane_cam=lane, signals=signals)
+        tm3 = time.perf_counter()
         out, mem = stack_step(obs, mem, setup, stack_cfg, rng, rng_loc)
+        tm4 = time.perf_counter()
         if out.cmd is None:
             return "shutdown", st
         ls.apply_control(control_from_command(out.cmd.delta, out.cmd.accel,
@@ -796,10 +861,20 @@ def drive(sess, world, path: Path, setup, stack_cfg, cfg, run_log, rig: SensorOn
         gt_actors = oracle.actors(inp_t.rear.s)
         gap = truth_gap(gt_actors, *bumper_stations(inp_t.rear.s, p), inp_t.rear.e_y, p)
         _log_tick(run_log, obs, out, plant, _actor_snap(gt_actors), 1, gap, oracle.collided)
+        sf_t, sb_t = bumper_stations(inp_t.rear.s, p)
+        scen = _ScenarioTick(t, sf_t, sb_t, inp_t.rear.e_y, ego_t.truth.v)     # scenario actuation only
+        world.log_vru(scen)
+        world.brake_lead(t, sf_t, inp_t.rear.e_y)
+        world.step_vru(scen)                      # before the tick: acts on the next frame
         e = st.extra
         e["gt_s"].append(inp_t.rear.s)
         e["gt_e_y"].append(inp_t.rear.e_y)
         e["gt_psi_err"].append(wrap(ekf.x[2] - ego_t.truth.psi))
+        e["t_lane_ms"].append(1e3 * (tm1 - tm0))
+        e["t_obj_ms"].append(1e3 * (tm2 - tm1))
+        e["t_light_ms"].append(1e3 * (tm3 - tm2))
+        e["t_stack_ms"].append(1e3 * (tm4 - tm3))
+        e["t_loop_ms"].append(1e3 * (tm4 - t_iter))
         e["gt_e_psi"].append(inp_t.rear.e_psi)
         e["est_e_psi"].append(inp.rear.e_psi)
         e["est_s"].append(inp.rear.s)

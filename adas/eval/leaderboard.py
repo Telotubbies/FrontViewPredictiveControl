@@ -82,7 +82,7 @@ def jerk_mag(cols: dict) -> tuple[np.ndarray, np.ndarray]:
 def collision_kind(cols: dict) -> str:
     """pedestrian / vehicle / static from the last logged actor snapshot (width < 1 m = walker)."""
     snap = list(cols["actors"][-1]) if "actors" in cols and len(cols["actors"]) else []
-    s_ego = float(np.asarray(cols["s"], float)[-1])
+    s_ego = float(np.asarray(cols["so_gt_s"] if "so_gt_s" in cols else cols["s"], float)[-1])
     near = [a for a in snap if abs(a[1] + 0.5 * a[3] - s_ego) < NEAR_M]
     if not near:
         return "static"
@@ -92,7 +92,7 @@ def collision_kind(cols: dict) -> str:
 
 def score_run(cols: dict, route_len_m: float, end_reason: str,
               kind: str | None = None) -> RunScore:
-    s = np.asarray(cols["s"], float)
+    s = np.asarray(cols["so_gt_s"] if "so_gt_s" in cols else cols["s"], float)  # R: progress is scored on the TRUE station
     done = 1.0 if end_reason == "path_end" else float(np.clip((s[-1] - LEAD_IN_M) / route_len_m, 0, 1))
     hit = np.asarray(cols["collided"], bool)
     n_hit = int(hit.any())

@@ -240,3 +240,16 @@ def test_ekf_gnss_bias_state_keeps_lateral_accurate_when_camera_is_blind():
                 f.update_lane(0.0, 0.0, PATH, 10.0 * 0.05 * k)
     assert abs(ekf.x[1]) < 0.35 < abs(plain.x[1])    # the bias-free filter slides to the GNSS error
     assert abs(ekf.x[6] - 1.5) < 0.4                 # the lateral bias was learned
+
+
+def test_radar_far_groups_returns_into_a_lead_vehicle_and_drops_overhead_and_explained():
+    # radar raw: [vel_towards, azimuth, altitude, depth]; a lead 60 m ahead closing at -2 m/s (v_ego 10 -> lead 8)
+    det = np.array([[-2.0, 0.00, 0.00, 58.0], [-2.0, 0.01, 0.00, 58.5], [-2.1, -0.01, 0.00, 58.2],
+                    [-9.0, 0.00, 0.12, 60.0]])                   # last: overhead gantry (z ~ 7 m)
+    m = so.radar_far_measurements(det, [], (0.0, 0.0, 0.0), PATH, 0.0, 10.0)
+    assert len(m) == 1 and abs(m[0][5] - 7.95) < 0.2 and abs(m[0][1]) < 0.6
+    # explained by a LiDAR cluster nearby: nothing new
+    assert so.radar_far_measurements(det, [(60.0, 0.0)], (0.0, 0.0, 0.0), PATH, 0.0, 10.0) == []
+    # a static return off the lane (guard rail) is not a lead
+    rail = np.array([[-10.0, 0.04, 0.0, 60.0], [-10.0, 0.04, 0.0, 61.0]])
+    assert so.radar_far_measurements(rail, [], (0.0, 0.0, 0.0), PATH, 0.0, 10.0) == []

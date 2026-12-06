@@ -28,6 +28,7 @@ class LaneEye:
         self.rig, self._p, self._cfg = rig, p, cfg
         self._track = LaneTrack()
         self.trace: list[tuple[float, ...]] = []        # one CAM_COLUMNS row per call
+        self.prior_guided = False      # the last look() was guided by the HD-map prior, not by the own track
 
     def look(self, frame: int | None, t: float, v: float, delta: float,
              prior: LaneEstimate | None = None) -> LaneEstimate | None:
@@ -42,6 +43,7 @@ class LaneEye:
         pred = track_lane(None, self._track, t, v, delta, self._p)
         fresh = pred.est is not None and t - pred.est.t_meas <= T_REACQUIRE
         cfg, guide = self._cfg, pred.est if fresh else None
+        self.prior_guided = guide is None and prior is not None
         if guide is None and prior is not None:
             guide, cfg = prior, replace(self._cfg, jump_ey=1.2, jump_epsi=0.2, jump_kappa=0.03)
         est = None if image is None else detect_lane(image.rgb, t, cfg, guide)
