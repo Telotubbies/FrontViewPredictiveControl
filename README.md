@@ -71,6 +71,15 @@ flowchart LR
 
 ## Live ADAS Video Demos (CARLA 1.0 Closed Loop)
 
+### Latest RViz2 Command Center — Live `REAL` Drive (Forza 6 Line + Bird's-Eye `A -> B` + 3D LiDAR)
+
+<p align="center">
+  <img src="docs/media/clips/demo_rviz_forza_latest.gif" alt="Latest RViz2 Live REAL Drive (Forza 6 + Bird's-Eye A->B)" width="85%" /><br/>
+  <strong><a href="docs/media/clips/demo_rviz_forza_latest.mp4">Watch Full HD MP4 (723 KB)</a></strong> &bull;
+  <a href="docs/media/screens/rviz_forza_latest.png">Full-Res Screenshot</a> &bull;
+  <code>Town04_Opt</code> &bull; <code>REAL</code> Sensor-Only (<code>mean|e_y| = 0.044 m</code>, <code>31 FPS</code>)
+</p>
+
 | Highway Lane Keeping (`Town04_Opt`) | Lead Vehicle Hard Brake (`ACC / AEB`) | Crossing Pedestrian (`VRU 40 km/h`) |
 | :---: | :---: | :---: |
 | ![Lane Keep Demo](docs/media/clips/demo_lane_keep.gif) | ![ACC AEB Demo](docs/media/clips/demo_acc_aeb.gif) | ![VRU Crossing Demo](docs/media/clips/demo_vru_ped.gif) |
