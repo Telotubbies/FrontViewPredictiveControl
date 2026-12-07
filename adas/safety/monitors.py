@@ -85,7 +85,8 @@ def monitor_step(inp: MonitorInputs, mem: MonitorMemory, p: VehicleParams,
         lane_age, conf = math.inf, 0.0
         reasons.append("M3 no lane")
     else:
-        lane_age = inp.t - lane.t_meas if math.isfinite(lane.t_meas) else math.inf
+        lane_age = (inp.t - lane.t_meas
+                    if (math.isfinite(inp.t) and math.isfinite(lane.t_meas)) else math.inf)
         conf = lane.confidence if math.isfinite(lane.confidence) else 0.0
         if not lane_plausible(lane, cfg):
             rec, conf = True, 0.0
@@ -98,7 +99,10 @@ def monitor_step(inp: MonitorInputs, mem: MonitorMemory, p: VehicleParams,
     if solver_fail:
         reasons.append(f"M4 solver fail x{solver_fail}")
     # M5 overrun
-    overrun = mem.overrun + 1 if inp.compute_time > inp.dt else 0
+    overrun = mem.overrun + 1 if (
+        not math.isfinite(inp.compute_time) or not math.isfinite(inp.dt)
+        or inp.compute_time > inp.dt
+    ) else 0
     if overrun >= cfg.n_overrun:
         rec = True
         reasons.append("M5 overrun")
@@ -113,11 +117,15 @@ def monitor_step(inp: MonitorInputs, mem: MonitorMemory, p: VehicleParams,
         fatal, rec = fatal or c_fatal, rec or c_rec
         reasons.append("M7 command")
     # stall watchdog: frame_snapshot < 0 means no new simulator frame arrived this tick
-    if inp.frame_snapshot >= 0 or mem.t_last_frame is None:
-        t_last = inp.t
-    else:
+    if not math.isfinite(inp.t):
         t_last = mem.t_last_frame
-    stall = inp.t - t_last > cfg.t_stall
+        stall = True
+    else:
+        if inp.frame_snapshot >= 0 or mem.t_last_frame is None:
+            t_last = inp.t
+        else:
+            t_last = mem.t_last_frame
+        stall = not math.isfinite(t_last) or inp.t - t_last > cfg.t_stall
     if stall:
         reasons.append("frame stall")
     if inp.collision:

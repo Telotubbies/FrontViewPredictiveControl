@@ -443,7 +443,7 @@ def _drive(sess: CarlaSession, world: CarlaWorld, path: Path, setup: StackSetup,
     return "time"
 
 
-def _drive_sensor_only(sess, world, path, setup, cfg, run_log, start):
+def _drive_sensor_only(sess, world, path, setup, cfg, run_log, start, live=None):
     """Config R loop (adas/carla_bridge/sensor_only.py); owns and closes its sensor rig."""
     from adas.carla_bridge import sensor_only as so
     # loc stays "gt": the station comes from the sensor EKF (obs.truth is ESTIMATED here); the
@@ -468,7 +468,7 @@ def _drive_sensor_only(sess, world, path, setup, cfg, run_log, start):
         pp = so.make_pp_detector(surround=opts.pp_surround) if opts.pp_det else None
         lc = so.LaneChangeTable.build(path, sess.map, sess.carla) if opts.map_lane_change else None
         return so.drive(sess, world, path, setup, stack, cfg, run_log, rig, eye, oracle, heads,
-                        opts=opts, lloc=lloc, lodo=lodo, pp=pp, lc_table=lc)
+                        opts=opts, lloc=lloc, lodo=lodo, pp=pp, lc_table=lc, live=live)
     finally:
         errs = rig.close()
         if errs:
@@ -571,7 +571,8 @@ def run(host: str = "127.0.0.1", port: int = 2000, map_name: str | None = "Town0
         sensor_state = None
         try:
             if cfg.sensor_only:
-                end, sensor_state = _drive_sensor_only(sess, world, path, setup, cfg, run_log, start)
+                end, sensor_state = _drive_sensor_only(sess, world, path, setup, cfg, run_log, start,
+                                                       live=session)
             else:
                 end = _drive(sess, world, path, setup, run_stack(cfg), cfg, run_log,
                              session, eye, light_eye)

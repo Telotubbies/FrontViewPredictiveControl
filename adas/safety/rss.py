@@ -81,13 +81,12 @@ def proper_response(cmd: ActuatorCmd, s_front: float, ego_l: float, ego_w: float
         d_l = o.l - ego_l                               # + object is to the right
         lat_gap = abs(d_l) - 0.5 * (ego_w + o.width)
         in_lane = lat_gap < 0.0
-        if gap >= -o.length - p.lat_overlap_m and in_lane:
-            if gap >= 0.0:
-                dm = d_lon_min(v, o.v, p)
-                if gap < dm and (gap < gap_out):
-                    lon, gap_out, dmin_out = True, gap, dm
+        if gap > -o.length and in_lane:
+            dm = d_lon_min(v, o.v, p)
+            if gap < dm and (gap < gap_out):
+                lon, gap_out, dmin_out = True, gap, dm
         if gap < p.lat_overlap_m and gap > -(o.length + p.lat_overlap_m) - 4.5 and not in_lane:
-            toward_ego = (-v_l_ego if d_l > 0 else v_l_ego)       # ego lateral speed towards the object
+            toward_ego = (v_l_ego if d_l > 0 else -v_l_ego)       # ego lateral speed towards the object
             toward_obj = (-o.v_l if d_l > 0 else o.v_l)           # object lateral speed towards ego
             dl = d_lat_min(toward_ego, toward_obj, p)
             if lat_gap < dl:

@@ -167,10 +167,13 @@ def plan_lane_change_checked(t0: float, offset0: float, offset1: float, v: float
     (aligned with UN R79 Cat C, not certified). None means the change must be refused: the
     shortest admissible duration exceeds cfg.t_max (< 5 s for a lane change, UN R79 Cat C).
     """
+    if not (math.isfinite(v) and math.isfinite(kappa)):
+        return None
     if feasible_duration(offset1 - offset0, cfg.a_y_lc, cfg) is None:
         return None
     plan = plan_lane_change(t0, offset0, offset1, planned_lc_ay(offset1 - offset0, cfg), cfg)
-    if total_lateral_accel(plan, v, kappa) > lane_change_ay_limit(v, kappa, cfg) + _EPS:
+    total = total_lateral_accel(plan, v, kappa)
+    if not math.isfinite(total) or total > lane_change_ay_limit(v, kappa, cfg) + _EPS:
         return None
     return plan
 

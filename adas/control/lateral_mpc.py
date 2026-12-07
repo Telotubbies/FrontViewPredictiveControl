@@ -106,7 +106,9 @@ def _zoh_disturbance(m: ErrorModel, dvec: np.ndarray, dt: float) -> np.ndarray:
 def _ref_profile(kappa_ref, n: int) -> tuple[float, ...]:
     """Per-stage external curvature: a scalar is held over the horizon; a sequence is used per
     stage (truncated, or padded with its last value)."""
-    if isinstance(kappa_ref, (int, float)):
+    if isinstance(kappa_ref, (int, float, np.number)) or (
+        isinstance(kappa_ref, np.ndarray) and kappa_ref.ndim == 0
+    ):
         return (float(kappa_ref),) * n
     seq = tuple(float(k) for k in kappa_ref)[:n]
     return seq + (seq[-1] if seq else 0.0,) * (n - len(seq))
@@ -224,12 +226,16 @@ def _jerk_rows(inp, p, cfg, u_hist, u_m1):
 
 
 def _observer(inp: LateralInput, mem: MpcMemory, cfg: MpcConfig) -> tuple[float, float]:
-    if not cfg.use_observer or mem.x1_pred is None:
-        return mem.d_y, mem.d_psi
+    d_y0 = mem.d_y if math.isfinite(mem.d_y) else 0.0
+    d_psi0 = mem.d_psi if math.isfinite(mem.d_psi) else 0.0
+    if not cfg.use_observer or mem.x1_pred is None or not all(
+        math.isfinite(v) for v in mem.x1_pred
+    ):
+        return d_y0, d_psi0
     g = cfg.observer_gain / cfg.dt
-    d_y = clamp(mem.d_y + g * (inp.rear.e_y - mem.x1_pred[0]), -cfg.d_y_max, cfg.d_y_max)
-    d_psi = clamp(mem.d_psi + g * (inp.rear.e_psi - mem.x1_pred[1]), -cfg.d_psi_max, cfg.d_psi_max)
-    return d_y, d_psi
+    d_y = clamp(d_y0 + g * (inp.rear.e_y - mem.x1_pred[0]), -cfg.d_y_max, cfg.d_y_max)
+    d_psi = clamp(d_psi0 + g * (inp.rear.e_psi - mem.x1_pred[1]), -cfg.d_psi_max, cfg.d_psi_max)
+    return (d_y if math.isfinite(d_y) else d_y0), (d_psi if math.isfinite(d_psi) else d_psi0)
 
 
 def _inputs_finite(inp: LateralInput) -> bool:
@@ -247,8 +253,9 @@ def mpc_step(inp: LateralInput, mem: MpcMemory, p: VehicleParams, cfg: MpcConfig
     stage, or a per-stage profile (stage k at t + k dt) so a manoeuvre is previewed (the
     lane-change feed-forward: the caller passes d^2 e_y_ref/dt^2 / v^2 and shifts e_y/e_psi by
     the same reference, so the soft e_y bound acts around the moving lane-change path)."""
-    u_m1 = clamp(mem.u_prev, -p.delta_max, p.delta_max)
-    hist = (mem.u_hist + (u_m1,))[-jerk_window(cfg):]   # u_{-1} is the newest applied command
+    u_m1 = clamp(mem.u_prev, -p.delta_max, p.delta_max) if math.isfinite(mem.u_prev) else 0.0
+    u_hist_clean = tuple(u for u in mem.u_hist if math.isfinite(u))
+    hist = (u_hist_clean + (u_m1,))[-jerk_window(cfg):]   # u_{-1} is the newest applied command
     if not _inputs_finite(inp):
         cmd = LateralCmd(u_m1, LatSource.MPC, ok=False, diag="non-finite input")
         return cmd, replace(mem, u_prev=u_m1, u_plan=(), x1_pred=None,

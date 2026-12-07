@@ -41,7 +41,10 @@ def voxelize(pts: torch.Tensor, vs=VOXEL, rng=PC_RANGE, max_pts: int = 32, max_v
         z = pts.new_zeros
         return z((0, max_pts, 4)), pts.new_zeros((0, 3), dtype=torch.long), pts.new_zeros((0,), dtype=torch.long)
     c = torch.floor((pts[:, :3] - lo) / pts.new_tensor(vs)).long()
+    nx = int(round((rng[3] - rng[0]) / vs[0]))
     ny = int(round((rng[4] - rng[1]) / vs[1]))
+    c[:, 0].clamp_(0, nx - 1)
+    c[:, 1].clamp_(0, ny - 1)
     key = c[:, 0] * ny + c[:, 1]
     key, order = torch.sort(key, stable=True)
     pts, c = pts[order], c[order]
@@ -371,11 +374,18 @@ class PointPillars(nn.Module):
 # ----------------------------------------------------------------------------- CARLA adapter
 
 def carla_to_kitti_pts(scan: np.ndarray) -> np.ndarray:
-    p = np.asarray(scan, np.float32).copy()
-    p[:, 1] *= -1.0
-    p[:, 2] += GROUND_SHIFT
-    p[:, 3] = np.clip(p[:, 3], 0.0, 1.0) if p.shape[1] > 3 else 0.0
-    return p[:, :4]
+    p = np.asarray(scan, np.float32)
+    if p.ndim != 2 or p.shape[1] < 3:
+        raise ValueError(f"expected (N, >=3) scan, got {p.shape}")
+    out = np.zeros((len(p), 4), np.float32)
+    if len(p) == 0:
+        return out
+    out[:, 0] = p[:, 0]
+    out[:, 1] = -p[:, 1]
+    out[:, 2] = p[:, 2] + GROUND_SHIFT
+    if p.shape[1] > 3:
+        out[:, 3] = np.clip(p[:, 3], 0.0, 1.0)
+    return out
 
 
 def carla_boxes_to_kitti(boxes: np.ndarray) -> np.ndarray:
@@ -417,6 +427,10 @@ class PointPillarsDetector:
     def __init__(self, weights: str, device: str = "cuda", score_thr: float = 0.3, fp16: bool = True,
                  nclasses: int = 3, surround: bool = False) -> None:
         self.dev = torch.device(device if torch.cuda.is_available() else "cpu")
+        if self.dev.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            torch.backends.cudnn.benchmark = True
         self.net = PointPillars(nclasses=nclasses).to(self.dev).eval()
         sd = torch.load(weights, map_location=self.dev, weights_only=True)
         self.net.load_state_dict(sd["model"] if "model" in sd else sd)

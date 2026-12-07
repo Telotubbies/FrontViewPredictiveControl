@@ -258,15 +258,30 @@ def _rear_safe(gap: float, v_rear: float, v_ego: float,
     return gap >= d and ttc >= cfg.ttc_min - _EPS, d, ttc
 
 
+def _occupies_lane(o: LaneObject, lane: int, cfg: BehaviorConfig) -> bool:
+    if not math.isfinite(o.l):
+        return False
+    w = cfg.lc.lane_width
+    half_w = 0.5 * w
+    obj_half = 0.5 * max(0.0, o.width) if math.isfinite(o.width) else 0.0
+    return abs(o.l - lane * w) < half_w + obj_half - _EPS
+
+
 def lane_gap(objects: tuple[LaneObject, ...], lane: int, s_front: float, ego_length: float,
              v: float, cfg: BehaviorConfig) -> GapAssessment:
     """Acceptance of the nearest front and nearest rear object in `lane`."""
+    if not (math.isfinite(v) and math.isfinite(s_front) and math.isfinite(ego_length)):
+        return GapAssessment(None, None, 0.0, 0.0, math.inf, math.inf, True, safe=False,
+                             s_critical=0.0, rear_range_ok=rear_range_ok(cfg))
     s_rear = s_front - ego_length
     front_gap, rear_gap = math.inf, math.inf
     v_front = v_rear = 0.0
     blocked = False
     for o in objects:
-        if lane_of(o.l, cfg) != lane:
+        if not _occupies_lane(o, lane, cfg):
+            continue
+        if not (math.isfinite(o.s_rear) and math.isfinite(o.length)):
+            blocked = True
             continue
         if o.s_rear >= s_front - _EPS:                       # ahead
             if o.s_rear - s_front < front_gap:
@@ -276,11 +291,13 @@ def lane_gap(objects: tuple[LaneObject, ...], lane: int, s_front: float, ego_len
                 rear_gap, v_rear = s_rear - (o.s_rear + o.length), o.v
         else:                                                # alongside / overlapping
             blocked = True
-    f_ok, d_f, ttc_f = _front_safe(front_gap, v, v_front, cfg) if front_gap < math.inf \
+    f_ok, d_f, ttc_f = ((False, 0.0, math.inf) if not math.isfinite(v_front)
+                        else _front_safe(front_gap, v, v_front, cfg)) if front_gap < math.inf \
         else (True, 0.0, math.inf)
-    r_ok, d_r, ttc_r = _rear_safe(rear_gap, v_rear, v, cfg) if rear_gap < math.inf \
+    r_ok, d_r, ttc_r = ((False, 0.0, math.inf) if not math.isfinite(v_rear)
+                        else _rear_safe(rear_gap, v_rear, v, cfg)) if rear_gap < math.inf \
         else (True, 0.0, math.inf)
-    s_crit = r79_s_critical(v, v_rear, cfg) if rear_gap < math.inf else 0.0
+    s_crit = r79_s_critical(v, v_rear, cfg) if (rear_gap < math.inf and math.isfinite(v_rear)) else 0.0
     if rear_gap < math.inf:
         r_ok = r_ok and rear_gap >= s_crit - _EPS
     return GapAssessment(
@@ -295,7 +312,9 @@ def _lead(objects: tuple[LaneObject, ...], lane: int, s_front: float,
           cfg: BehaviorConfig) -> LaneObject | None:
     best: tuple[float, LaneObject] | None = None
     for o in objects:
-        if lane_of(o.l, cfg) != lane or o.s_rear + o.length <= s_front:
+        if not _occupies_lane(o, lane, cfg):
+            continue
+        if not (math.isfinite(o.s_rear) and math.isfinite(o.length)) or o.s_rear + o.length <= s_front:
             continue
         gap = max(0.0, o.s_rear - s_front)
         if best is None or gap < best[0]:
@@ -310,10 +329,10 @@ def _sides(first: int) -> tuple[int, int]:
 def _evade_choice(inp: BehaviorInputs, lane: int,
                   cfg: BehaviorConfig) -> tuple[int, GapAssessment | None]:
     """Non-zero direction only when AEB cannot stop and that adjacent lane gap is safe."""
-    if inp.v <= cfg.v_min_evade:
+    if not math.isfinite(inp.v) or inp.v <= cfg.v_min_evade:
         return 0, None
     lead = _lead(inp.objects, lane, inp.s_front, cfg)
-    if lead is None:
+    if lead is None or not (math.isfinite(lead.v) and math.isfinite(lead.a)):
         return 0, None
     gap = max(0.0, lead.s_rear - inp.s_front)
     b_req = required_deceleration(gap, inp.v, max(0.0, lead.v), lead.a,
@@ -515,9 +534,12 @@ def _evade_step(inp: BehaviorInputs, mem: BehaviorMemory,
     duration = manoeuvre_duration(cfg.lc.lane_width, cfg.lc.a_y_evade, cfg.lc)
     d, lane = mem.direction, mem.lane
     tgt = lane_gap(inp.objects, lane + d, inp.s_front, inp.ego_length, inp.v, cfg)
+    if not inp.engaged:
+        return (_output(BehaviorState.ABORT_LC, lane, d, inp.t, "evade abort: permission lost", tgt, cfg),
+                _memory(BehaviorState.ABORT_LC, lane, d, t0=inp.t, duration=duration))
     if not tgt.safe and lane_gap(inp.objects, lane, inp.s_front, inp.ego_length, inp.v, cfg).safe:
         return (_output(BehaviorState.ABORT_LC, lane, d, inp.t, "evade abort: gap unsafe", tgt, cfg),
-                _memory(BehaviorState.ABORT_LC, lane, d, t0=inp.t))
+                _memory(BehaviorState.ABORT_LC, lane, d, t0=inp.t, duration=duration))
     if t_in >= duration:
         return (_output(BehaviorState.KEEP, mem.lane + mem.direction, 0, inp.t,
                         "evade complete", None, cfg),

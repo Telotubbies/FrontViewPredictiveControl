@@ -33,8 +33,14 @@ class LaneSeg:
         import torch
         self._t = torch
         self.dev = torch.device(device if torch.cuda.is_available() else "cpu")
+        if self.dev.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            torch.backends.cudnn.benchmark = True
         self.net = build_unet(False).to(self.dev).eval()
         self.net.load_state_dict(torch.load(weights, map_location=self.dev, weights_only=True))
+        if self.dev.type == "cuda":
+            self.net = self.net.to(memory_format=torch.channels_last)
         self.fp16 = fp16 and self.dev.type == "cuda"
         self.mean = torch.tensor([0.485, 0.456, 0.406], device=self.dev).view(1, 3, 1, 1)
         self.std = torch.tensor([0.229, 0.224, 0.225], device=self.dev).view(1, 3, 1, 1)
@@ -52,7 +58,7 @@ class LaneSeg:
         return p.float().cpu().numpy()
 
 
-def points_fn_from(model, thr: float = 0.5):
+def points_fn_from(model, thr: float = 0.5, fallback=None, min_points: int = 25):
     """`marking_points`-compatible callable: ridge centres of the learned probability on the ground grid."""
     def fn(rgb: np.ndarray, cfg: LaneCamConfig):
         h, w = rgb.shape[:2]
@@ -62,5 +68,7 @@ def points_fn_from(model, thr: float = 0.5):
         bev = np.nan_to_num(map_coordinates(prob, rc * sc, order=1, mode="constant", cval=0.0))
         peak = (bev > thr) & (bev >= np.roll(bev, 1, 1)) & (bev > np.roll(bev, -1, 1))
         i, j = np.nonzero(peak)
+        if fallback is not None and len(i) < min_points:      # network sees no paint (unseen road style): classical ridge detector
+            return fallback(rgb, cfg)
         return x[i], y[j]
     return fn

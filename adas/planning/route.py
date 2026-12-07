@@ -18,6 +18,7 @@ class LaneNode:
     successors: tuple = ()
     left: object | None = None
     right: object | None = None
+    edge_lengths: tuple = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,11 +33,12 @@ def build_graph(edges, lane_changes=(), xy=None):
 
     A node's length is the length of its outgoing edges (first one wins); a sink gets 0.
     """
-    succ, length, left, right = {}, {}, {}, {}
+    succ, succ_lens, length, left, right = {}, {}, {}, {}, {}
     for a, b, ln in edges:
-        if ln < 0:
-            raise ValueError(f"negative length {a}->{b}")
+        if not math.isfinite(ln) or ln < 0:
+            raise ValueError(f"invalid length {a}->{b}: {ln!r}")
         succ.setdefault(a, []).append(b)
+        succ_lens.setdefault(a, []).append(float(ln))
         succ.setdefault(b, [])
         length.setdefault(a, float(ln))
     for a, b, side in lane_changes:
@@ -45,7 +47,8 @@ def build_graph(edges, lane_changes=(), xy=None):
         (left if side == "left" else right)[a] = b
         succ.setdefault(a, [])
         succ.setdefault(b, [])
-    nodes = {i: LaneNode(i, length.get(i, 0.0), tuple(s), left.get(i), right.get(i))
+    nodes = {i: LaneNode(i, length.get(i, 0.0), tuple(s), left.get(i), right.get(i),
+                         tuple(succ_lens.get(i, ())))
              for i, s in succ.items()}
     return nodes, dict(xy or {})
 
@@ -74,7 +77,9 @@ def a_star(graph, start, goal, lane_change_cost=5.0):
         if n == goal:
             break
         node = nodes[n]
-        moves = [(s, node.length, False) for s in node.successors]
+        edge_lens = (node.edge_lengths if len(node.edge_lengths) == len(node.successors)
+                     else (node.length,) * len(node.successors))
+        moves = [(s, el, False) for s, el in zip(node.successors, edge_lens)]
         moves += [(x, lane_change_cost, True) for x in (node.left, node.right) if x is not None]
         for m, c, lc in moves:
             g = best[n] + c
@@ -94,7 +99,20 @@ def a_star(graph, start, goal, lane_change_cost=5.0):
     lanes.reverse()
     n = len(lanes)
     changes = tuple(sorted(n - 2 - i for i in changes))
-    return Route(tuple(lanes), changes, tuple(nodes[i].length for i in lanes))
+    changes_set = set(changes)
+    route_lengths = []
+    for i, lid in enumerate(lanes):
+        nd = nodes[lid]
+        if i < n - 1 and i not in changes_set:
+            try:
+                idx = nd.successors.index(lanes[i + 1])
+                el = nd.edge_lengths[idx] if idx < len(nd.edge_lengths) else nd.length
+            except ValueError:
+                el = nd.length
+            route_lengths.append(el)
+        else:
+            route_lengths.append(nd.length)
+    return Route(tuple(lanes), changes, tuple(route_lengths))
 
 
 def route_progress(route, s):

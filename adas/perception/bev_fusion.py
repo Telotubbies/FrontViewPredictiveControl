@@ -43,8 +43,10 @@ class BevGrid:
 
     def _cell(self, x, y):
         c = self.cfg
-        i = np.floor((x - c.x_min) / c.res).astype(int)
-        j = np.floor((y + c.y_half) / c.res).astype(int)
+        fin = np.isfinite(x) & np.isfinite(y)
+        x_f, y_f = x[fin], y[fin]
+        i = np.floor((x_f - c.x_min) / c.res).astype(int)
+        j = np.floor((y_f + c.y_half) / c.res).astype(int)
         ok = (i >= 0) & (i < self.nx) & (j >= 0) & (j < self.ny)
         return i[ok], j[ok]
 
@@ -53,9 +55,10 @@ class BevGrid:
         """pts_ego (n, >=3) ego frame (z up from the actor origin plane); boxes rows (x, y, z, l, w, h, yaw, ...);
         radar (m, >=2) ego-frame x, y. Returns the state grid (UNKNOWN / FREE / OCC)."""
         c = self.cfg
-        h = pts_ego[:, 2] - ground_z
-        r = np.hypot(pts_ego[:, 0], pts_ego[:, 1])
-        az = ((np.arctan2(pts_ego[:, 1], pts_ego[:, 0]) + np.pi) / (2 * np.pi) * c.az_bins).astype(int) % c.az_bins
+        pts = pts_ego[np.isfinite(pts_ego[:, :3]).all(axis=1)] if len(pts_ego) else pts_ego
+        h = pts[:, 2] - ground_z
+        r = np.hypot(pts[:, 0], pts[:, 1])
+        az = ((np.arctan2(pts[:, 1], pts[:, 0]) + np.pi) / (2 * np.pi) * c.az_bins).astype(int) % c.az_bins
         obs = (h > c.h_min) & (h < c.h_max)
         first_obs = np.full(c.az_bins, np.inf)
         np.minimum.at(first_obs, az[obs], r[obs])
@@ -63,17 +66,23 @@ class BevGrid:
         np.maximum.at(any_ret, az, r)
         free = self.rng < np.minimum(first_obs[self.az] - c.res, any_ret[self.az])
         occ_cnt = np.zeros((self.nx, self.ny), np.int32)
-        i, j = self._cell(pts_ego[obs, 0], pts_ego[obs, 1])
+        i, j = self._cell(pts[obs, 0], pts[obs, 1])
         np.add.at(occ_cnt, (i, j), 1)
         occ = occ_cnt >= c.min_pts
         if boxes is not None and len(boxes):
             for b in boxes:
+                if not np.all(np.isfinite(b[:7])):
+                    continue
                 ex = 0.5 * (abs(b[3] * math.cos(b[6])) + abs(b[4] * math.sin(b[6])))
                 ey = 0.5 * (abs(b[3] * math.sin(b[6])) + abs(b[4] * math.cos(b[6])))
-                i0, j0 = self._cell(np.array([b[0] - ex]), np.array([b[1] - ey]))
-                i1, j1 = self._cell(np.array([b[0] + ex]), np.array([b[1] + ey]))
-                if len(i0) and len(i1):
-                    occ[i0[0]:i1[0] + 1, j0[0]:j1[0] + 1] = True
+                if (b[0] + ex < c.x_min or b[0] - ex >= c.x_max
+                        or b[1] + ey < -c.y_half or b[1] - ey >= c.y_half):
+                    continue
+                i0 = max(0, min(self.nx - 1, int(math.floor((b[0] - ex - c.x_min) / c.res))))
+                i1 = max(0, min(self.nx - 1, int(math.floor((b[0] + ex - c.x_min) / c.res))))
+                j0 = max(0, min(self.ny - 1, int(math.floor((b[1] - ey + c.y_half) / c.res))))
+                j1 = max(0, min(self.ny - 1, int(math.floor((b[1] + ey + c.y_half) / c.res))))
+                occ[i0:i1 + 1, j0:j1 + 1] = True
         if radar is not None and len(radar):
             i, j = self._cell(radar[:, 0], radar[:, 1])
             occ[i, j] = True
