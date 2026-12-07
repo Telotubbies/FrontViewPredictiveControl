@@ -1,0 +1,283 @@
+Visualization Manager:
+  Class: ''
+  Displays:
+  - Class: rviz_default_plugins/Grid
+    Name: Grid
+    Enabled: false
+    Cell Size: 10
+    Plane Cell Count: 20
+  - Class: rviz_default_plugins/TF
+    Name: TF
+    Enabled: false
+  - Class: rviz_common/Group
+    Name: /drawing
+    Enabled: true
+    Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Name: road
+      Enabled: true
+      Topic:
+        Value: /adas/road
+        Depth: 5
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Durability Policy: Volatile
+    - Class: rviz_default_plugins/MarkerArray
+      Name: FSD layers
+      Enabled: true
+      Topic:
+        Value: /adas/fsd
+        Depth: 5
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Durability Policy: Volatile
+    - Class: rviz_default_plugins/MarkerArray
+      Name: plan, rings, fences
+      Enabled: true
+      Topic:
+        Value: /adas/plan
+        Depth: 5
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Durability Policy: Volatile
+  - Class: rviz_common/Group
+    Name: /traffic
+    Enabled: true
+    Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Name: traffic lights, fences
+      Enabled: true
+      Topic:
+        Value: /adas/traffic
+        Depth: 5
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Durability Policy: Volatile
+  - Class: rviz_common/Group
+    Name: /vehicle
+    Enabled: true
+    Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Name: ego
+      Enabled: true
+      Topic:
+        Value: /adas/ego
+        Depth: 5
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Durability Policy: Volatile
+  - Class: rviz_common/Group
+    Name: /object/vehicles
+    Enabled: true
+    Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Name: AI objects
+      Enabled: true
+      Topic:
+        Value: /adas/ai_objects
+        Depth: 5
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Durability Policy: Volatile
+  - Class: rviz_common/Group
+    Name: /lidar
+    Enabled: true
+    Displays:
+    - Class: rviz_default_plugins/PointCloud2
+      Name: points (height)
+      Enabled: true
+      Topic:
+        Value: /adas/lidar
+        Depth: 5
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Durability Policy: Volatile
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
+      Color Transformer: RGB8
+      Use Fixed Frame: false
+  - Class: rviz_common/Group
+    Name: overlay
+    Enabled: true
+    Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Name: steer / speed / limit
+      Enabled: true
+      Topic:
+        Value: /adas/overlay
+        Depth: 5
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Durability Policy: Volatile
+  - Class: rviz_common/Group
+    Name: /truth (sim)
+    Enabled: false
+    Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Name: truth outline
+      Enabled: true
+      Topic:
+        Value: /adas/actors
+        Depth: 5
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: Route Map (A -> B)
+    Enabled: true
+    Topic:
+      Value: /adas/route_map
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: camera overlay
+    Enabled: true
+    Topic:
+      Value: /adas/camera/overlay
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: game
+    Enabled: false
+    Topic:
+      Value: /adas/game
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: acceleration
+    Enabled: true
+    Topic:
+      Value: /adas/gauge_acc
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: speed
+    Enabled: true
+    Topic:
+      Value: /adas/gauge_speed
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: params
+    Enabled: false
+    Topic:
+      Value: /adas/params
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: hud
+    Enabled: true
+    Topic:
+      Value: /adas/hud
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: rules
+    Enabled: false
+    Topic:
+      Value: /adas/rules
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: trends
+    Enabled: false
+    Topic:
+      Value: /adas/trends
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: events
+    Enabled: false
+    Topic:
+      Value: /adas/events
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: CAN & ECU
+    Enabled: false
+    Topic:
+      Value: /adas/can_ecu
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  - Class: rviz_default_plugins/Image
+    Name: AI vs Truth
+    Enabled: false
+    Topic:
+      Value: /adas/perception_cmp
+      Depth: 5
+      Reliability Policy: Reliable
+      History Policy: Keep Last
+      Durability Policy: Volatile
+  Global Options:
+    Background Color: 20; 24; 32
+    Fixed Frame: map
+    Frame Rate: 30
+  Name: root
+  Tools:
+  - Class: rviz_default_plugins/MoveCamera
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/ThirdPersonFollower
+      Distance: 28
+      Focal Point:
+        X: 5
+        Y: 0
+        Z: 0
+      Pitch: 0.45
+      Yaw: 3.14159
+      Target Frame: base_link
+    Saved: null
+Window Geometry:
+  Height: 1020
+  Width: 1920
+  QMainWindow State: 000000ff00000000fd0000000400000000000001e0000003e8fc0200000002fb000000240052006f0075007400650020004d006100700020002800410020002d003e0020004200290100000000000002a80000001700fffffffb0000001c00630061006d0065007200610020006f007600650072006c0061007901000002ae0000013a0000001700ffffff0000000100000230000003e8fc0200000004fb0000000c007400720065006e006400730100000000000000dc0000001700fffffffb0000000a00720075006c0065007301000000e2000000dc0000001700fffffffb0000000c006500760065006e0074007301000001c4000000b40000001700fffffffb0000000c0070006100720061006d0073010000027e0000016a0000001700ffffff000000020000031e000000affc0100000001fb0000000600680075006401000001e60000031e0000003e00ffffff000000030000031e000000ebfc0100000002fb0000001200430041004e00200026002000450043005501000001e60000018c0000003e00fffffffb000000160041004900200076007300200054007200750074006801000003780000018c0000003e00ffffff0000031e0000024200000001000000020000000100000002fc00000000
+  Route Map (A -> B):
+    collapsed: false
+  camera overlay:
+    collapsed: false
+  game:
+    collapsed: false
+  acceleration:
+    collapsed: false
+  speed:
+    collapsed: false
+  params:
+    collapsed: false
+  hud:
+    collapsed: false
+  rules:
+    collapsed: false
+  trends:
+    collapsed: false
+  events:
+    collapsed: false
+  CAN & ECU:
+    collapsed: false
+  AI vs Truth:
+    collapsed: false
+  X: 0
+  Y: 48

@@ -1,7 +1,12 @@
 """FSD layers (header["fsd"], CARLA frame) -> marker specs in the ROS frame (y flipped)."""
+import math
+
 import numpy as np
 
-import scene3d as S
+try:
+    from . import scene3d as S
+except ImportError:
+    import scene3d as S
 
 OCC_RGB, LANE_RGB, PRED_RGB = (1.0, 0.45, 0.1), (0.9, 0.9, 0.95), (0.7, 0.3, 1.0)
 SPEED_MAX_MPS, FADE_S = 20.0, 4.0
@@ -29,7 +34,10 @@ def fsd_specs(h, ego):
     z, out = ego[2], []
     b = fsd.get("banner")
     if isinstance(b, dict) and b.get("text"):
-        out.append(S._text("fsd_banner", 0, (ego[0], ego[1], z + 4.6), 1.1, str(b["text"]),
+        yaw = float(ego[3]) if len(ego) >= 4 and S._num(ego[3]) else 0.0
+        c, s = math.cos(yaw), math.sin(yaw)
+        banner_pos = (float(ego[0]) + 18.0 * c, float(ego[1]) + 18.0 * s, float(z) + 4.2)
+        out.append(S._text("fsd_banner", 0, banner_pos, 0.75, str(b["text"]),
                            BANNER_RGB.get(b.get("state"), S.RED)))
     occ = fsd.get("occ") or {}
     if occ.get("cells"):

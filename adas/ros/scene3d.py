@@ -18,6 +18,7 @@ LIGHT_COLOR = {"RED": RED, "YELLOW": AMBER, "GREEN": GREEN}
 LIGHT_ORDER = ("RED", "YELLOW", "GREEN")
 OFF_LAMP = (0.20, 0.20, 0.20)
 TRUTH_GREY, STOP_RED, WHITE = (0.55, 0.55, 0.55), (1.0, 0.1, 0.1), (1.0, 1.0, 1.0)
+FORZA_GREEN, FORZA_YELLOW, FORZA_RED = (0.15, 0.90, 0.35), (1.0, 0.78, 0.10), (0.98, 0.18, 0.18)
 NO_AI_TEXT = "AI PERCEPTION: NO DATA"
 HEIGHT_STOPS = ((0.0, (0, 255, 255)), (1.0, (0, 255, 0)), (2.0, (255, 255, 0)), (3.5, (255, 0, 0)))  # PROPOSED m
 
@@ -156,7 +157,7 @@ def ego_specs(ego, values):
         out.append(_solid("cube", "ego_head", k, HEADLIGHT_RGB, 1.0, at(2.26, left, 0.7), yaw, (0.08, 0.35, 0.15)))
         out.append(_solid("cube", "ego_tail", k, TAIL_BRIGHT if braking else TAIL_DIM, 1.0,
                           at(-2.26, left, 0.7), yaw, (0.08, 0.35, 0.15)))
-    out.append(_text("ego_txt", 0, (x, y, z + 2.6), 0.7, ego_label(values)))
+    out.append(_text("ego_txt", 0, (x, y, z + 2.6), 0.55, ego_label(values)))
     return out
 
 
@@ -192,8 +193,81 @@ def _rings(ego):
     return out
 
 
+def _lerp_rgb(c0, c1, t):
+    t = max(0.0, min(1.0, float(t)))
+    return (c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t)
+
+
+def forza_chevron_color(
+    v_ego: float,
+    kappa: float,
+    dist_ahead: float,
+    v_limit: float = 30.0,
+    gap_ahead: float | None = None,
+    a_lat_max: float = 2.5,
+    a_brake: float = 3.0,
+) -> tuple[float, float, float]:
+    """Forza Motorsport 6 dynamic racing/braking line RGB color in [0, 1]."""
+    v = max(0.0, float(v_ego)) if _num(v_ego) else 0.0
+    k = abs(float(kappa)) if _num(kappa) else 0.0
+    d = max(0.0, float(dist_ahead)) if _num(dist_ahead) else 0.0
+    v_lim = float(v_limit) if _num(v_limit) and v_limit > 0.0 else 30.0
+    a_lat = float(a_lat_max) if _num(a_lat_max) and a_lat_max > 0.0 else 2.5
+    a_brk = float(a_brake) if _num(a_brake) and a_brake > 0.0 else 3.0
+
+    v_curve = min(v_lim, math.sqrt(a_lat / max(k, 1e-4)))
+
+    # Braking for lead obstacle: target speed drops toward 0 in/approaching obstacle stop zone
+    if _num(gap_ahead):
+        gap = max(0.0, float(gap_ahead))
+        d_stop = (v * v) / (2.0 * a_brk)
+        obs_red_start = max(0.0, gap - max(8.0, d_stop))
+        if d >= obs_red_start:
+            return FORZA_RED
+        if d >= obs_red_start - 10.0 and v > 0.5:
+            t = (d - (obs_red_start - 10.0)) / 10.0
+            if t < 0.7:
+                return _lerp_rgb(FORZA_GREEN, FORZA_YELLOW, min(1.0, t / 0.7))
+            return _lerp_rgb(FORZA_YELLOW, FORZA_RED, (t - 0.7) / 0.3)
+
+    d_brake = max(0.0, v * v - v_curve * v_curve) / (2.0 * a_brk)
+
+    # Must brake: exceeding curve/limit speed or inside required braking distance
+    if v > v_curve:
+        if d <= d_brake:
+            return FORZA_RED
+        if d <= d_brake + 10.0:
+            if v > v_curve * 1.5:
+                return FORZA_RED
+            return _lerp_rgb(FORZA_RED, FORZA_YELLOW, (d - d_brake) / 10.0)
+        if v > v_curve * 1.15:
+            return FORZA_RED
+        return _lerp_rgb(FORZA_YELLOW, FORZA_RED, (v - v_curve) / (0.15 * v_curve))
+
+    # Approaching safe cornering / speed limit (0.85 * v_curve < v <= v_curve)
+    if v > 0.85 * v_curve:
+        t = min(1.0, math.sqrt((v - 0.85 * v_curve) / (0.10 * v_curve)))
+        return _lerp_rgb(FORZA_GREEN, FORZA_YELLOW, t)
+
+    return FORZA_GREEN
+
+
+def _path_curvature(a):
+    """Unsigned 3-point Menger curvature |kappa| (1/m) at each vertex of an (n, 2) polyline."""
+    n = len(a)
+    k = np.zeros(n, float)
+    if n < 3:
+        return k
+    v1, v2, v3 = a[1:-1] - a[:-2], a[2:] - a[1:-1], a[2:] - a[:-2]
+    cross = np.abs(v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0])
+    denom = np.hypot(v1[:, 0], v1[:, 1]) * np.hypot(v2[:, 0], v2[:, 1]) * np.hypot(v3[:, 0], v3[:, 1])
+    k[1:-1] = np.where(denom > 1e-12, 2.0 * cross / np.maximum(denom, 1e-12), 0.0)
+    k[0], k[-1] = k[1], k[-2]
+    return k
+
+
 def plan_specs(h, ego, z):
-    """Fading state-coloured band, centre line, chevrons every 5 m, distance ticks every 10 m, and the rings."""
+    """Fading state-coloured band, Forza 6 dynamic centre line and chevrons every 5 m, ticks every 10 m, and rings."""
     out = _rings(ego) if _ego_ok(ego) else []
     a = path_ahead(h)
     if a is None:
@@ -205,15 +279,40 @@ def plan_specs(h, ego, z):
     n = _unit(n)
     fade = BAND_ALPHA_NEAR + (BAND_ALPHA_FAR - BAND_ALPHA_NEAR) * np.clip(s / BAND_RANGE_M, 0.0, 1.0)
     out.append(ribbon_spec("band", 0, rgb, a + BAND_HALF_M * n, a - BAND_HALF_M * n, z + 0.03, fade=fade))
-    out.append(_lines("line", "plan_centre", 0, WHITE, 0.9, [(p, q, z + 0.05) for p, q in a], 0.08))
-    pos, tan = _interp(a, s, np.arange(CHEVRON_STEP_M, s[-1], CHEVRON_STEP_M))
-    chev = []
-    for p, t in zip(pos, tan):
+
+    v_ego = float(values["v"]) if _num(values.get("v")) else 0.0
+    v_limit = float(values["v_limit"]) if _num(values.get("v_limit")) and values["v_limit"] > 0 else 30.0
+    gap_ahead = float(values["gap"]) if _num(values.get("gap")) and values["gap"] >= 0 else None
+    sig = h.get("signal")
+    if (
+        isinstance(sig, dict)
+        and str(sig.get("color", "")).upper() in ("RED", "YELLOW")
+        and _num(sig.get("gap"))
+        and sig["gap"] >= 0
+    ):
+        sig_gap = float(sig["gap"])
+        gap_ahead = sig_gap if gap_ahead is None else min(gap_ahead, sig_gap)
+
+    kappa_pts = _path_curvature(a)
+    centre_rgbs = [forza_chevron_color(v_ego, float(k), float(d), v_limit=v_limit, gap_ahead=gap_ahead)
+                   for k, d in zip(kappa_pts, s)]
+    out.append(_lines("line", "plan_centre", 0, centre_rgbs[0], 0.9, [(p, q, z + 0.05) for p, q in a], 0.08,
+                      colors=[(*c, 0.9) for c in centre_rgbs]))
+
+    chev_s = np.arange(CHEVRON_STEP_M, s[-1], CHEVRON_STEP_M)
+    pos, tan = _interp(a, s, chev_s)
+    chev_k = np.interp(chev_s, s, kappa_pts) if len(chev_s) else np.empty(0)
+    chev, chev_cols, chev_rgbs = [], [], []
+    for d_i, k_i, p, t in zip(chev_s, chev_k, pos, tan):
         nl = np.array([-t[1], t[0]])
         tip, w1, w2 = p + 0.5 * t, p - 0.5 * t + 0.6 * nl, p - 0.5 * t - 0.6 * nl
+        c = forza_chevron_color(v_ego, float(k_i), float(d_i), v_limit=v_limit, gap_ahead=gap_ahead)
         chev += [tip, w1, tip, w2]
+        chev_cols += [(*c, 0.95)] * 4
+        chev_rgbs.append(c)
     if chev:
-        out.append(_lines("lines", "plan_chevron", 0, WHITE, 0.9, [(p, q, z + 0.06) for p, q in chev], 0.08))
+        out.append(_lines("lines", "plan_chevron", 0, chev_rgbs[0], 0.95,
+                          [(p, q, z + 0.06) for p, q in chev], 0.10, colors=chev_cols))
     ticks = np.arange(TICK_STEP_M, s[-1] + 1e-9, TICK_STEP_M)
     pos, tan = _interp(a, s, ticks)
     for k, (d, p, t) in enumerate(zip(ticks, pos, tan)):
@@ -275,13 +374,24 @@ def _parse_objects(objs):
     for idx, o in enumerate(objs if isinstance(objs, list) else ()):
         if not isinstance(o, dict) or not (_num(o.get("x")) and _num(o.get("y"))):
             continue
-        oid = int(o["id"]) if _num(o.get("id")) else idx
-        if oid % ID_MOD in seen:
-            continue
-        seen.add(oid % ID_MOD)
+        if _num(o.get("id")):
+            oid = int(o["id"])
+            mid = oid % ID_MOD
+            if mid in seen:
+                continue
+        else:
+            import zlib
+            raw_id = o.get("id")
+            oid = zlib.crc32(repr(raw_id).encode()) if raw_id is not None else (ID_MOD + idx)
+            mid = oid % ID_MOD
+            while mid in seen and len(seen) < ID_MOD:
+                mid = (mid + 1) % ID_MOD
+            if mid in seen:
+                continue
+        seen.add(mid)
         kind = cls_kind(o.get("cls"))
         ln, wd = KIND_SIZE_M[kind]
-        out.append(dict(mid=oid % ID_MOD, oid=oid, kind=kind, x=float(o["x"]), y=-float(o["y"]),
+        out.append(dict(mid=mid, oid=oid, kind=kind, x=float(o["x"]), y=-float(o["y"]),
                         length=_clip(o.get("length"), 0.1, 30.0, ln), width=_clip(o.get("width"), 0.1, 30.0, wd),
                         yaw=-float(o["yaw"]) if _num(o.get("yaw")) else None))
     return out
@@ -349,8 +459,10 @@ def ai_specs(h, ego, tracker):
     objs = h.get("ai_objects")
     perc = h.get("ai_perception")
     if not isinstance(objs, list) or (isinstance(perc, dict) and perc.get("backend") == "off"):
-        return [_text("ai_status", 0, (ego[0] + 6.0 * math.cos(ego[3]), ego[1] + 6.0 * math.sin(ego[3]), z + 2.5),
-                      0.9, NO_AI_TEXT, (1.0, 0.45, 0.4))], None
+        c, s = math.cos(ego[3]), math.sin(ego[3])
+        # Side banner cleanly right of the lane (ego-local fwd=12.0, left=-7.5, up=3.2) so it never overlaps HUD text
+        pos = (ego[0] + 12.0 * c + 7.5 * s, ego[1] + 12.0 * s - 7.5 * c, z + 3.2)
+        return [_text("ai_status", 0, pos, 0.65, NO_AI_TEXT, (1.0, 0.45, 0.4))], None
     objs = _parse_objects(objs)
     for o in objs:
         o["d"] = math.hypot(o["x"] - ego[0], o["y"] - ego[1])

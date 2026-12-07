@@ -16,7 +16,8 @@ import struct
 import threading
 import time
 from collections import deque
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -27,7 +28,14 @@ from adas.hmi.rules_view import rules_status
 from adas.road.path import Path
 from adas.viz.camera_math import intrinsics
 from adas.viz.overlay import draw_overlay
-from adas.viz.scene import EGO_LENGTH, EGO_WIDTH, LANE_WIDTH, actor_box, boundary_polylines, offset_point
+from adas.viz.scene import (
+    EGO_LENGTH,
+    EGO_WIDTH,
+    LANE_WIDTH,
+    actor_box,
+    boundary_polylines,
+    offset_point,
+)
 
 log_ = logging.getLogger("adas.viz.live_link")
 DEFAULT_PORT = 5600
@@ -38,6 +46,7 @@ NOT_VALUES = ("actors", "lm_obs", "ran_red_hold")
 RAN_RED_HOLD_S = 5.0                  # simulated time the RAN RED violation stays shown
 LEAD_RANGE_M, VRU_MAX_WIDTH_M, VRU_MAX_LENGTH_M = 100.0, 1.2, 2.5
 AHEAD_STEP_M, AHEAD_LEN_M = 2.0, 60.0
+ROUTE_STEP_M = 5.0
 
 
 def _f(row: dict, key: str) -> float:
@@ -84,6 +93,37 @@ def _path_ahead(path: Path, s: float) -> list[list[float]]:
             for k in range(n)]
 
 
+def _route_xy(path: Path) -> list[list[float]]:
+    """Downsampled full A->B route polyline [[x, y], ...] in CARLA world frame (~ROUTE_STEP_M spacing)."""
+    length = float(path.length)
+    if not math.isfinite(length) or length <= 0.0:
+        return []
+    n = max(1, int(math.ceil(length / ROUTE_STEP_M)))
+    ss = np.linspace(0.0, length, n + 1)
+    xs = np.interp(ss, path.s, path.x)
+    ys = np.interp(ss, path.s, path.y)
+    return [[round(float(x), 2), round(float(y), 2)] for x, y in zip(xs, ys)]
+
+
+def _ai_objects_from_actors(path: Path, row: dict) -> list[dict]:
+    """Convert perceived/tracked row['actors'] tuples into scene3d-compatible ai_objects dicts."""
+    out = []
+    for a in row.get("actors", ()):
+        oid, s_rear, l_off, length, width = a[0], float(a[1]), float(a[2]), float(a[3]), float(a[4])
+        x, y, psi = offset_point(path, s_rear + 0.5 * length, l_off)
+        is_vru = width < VRU_MAX_WIDTH_M and length < VRU_MAX_LENGTH_M
+        out.append({
+            "id": int(oid) if isinstance(oid, (int, np.integer)) else oid,
+            "x": float(x),
+            "y": float(y),
+            "length": length,
+            "width": width,
+            "yaw": float(psi),
+            "cls": "pedestrian" if is_vru else "vehicle",
+        })
+    return out
+
+
 def _signal(path: Path, row: dict) -> dict | None:
     stop = _f(row, "sig_stop")
     if str(row.get("sig_color") or "") not in ("RED", "YELLOW", "GREEN") or math.isnan(stop):
@@ -92,7 +132,7 @@ def _signal(path: Path, row: dict) -> dict | None:
     cam = str(row.get("cam_sig_color") or "")      # camera colour: logged only with --lights
     return {"color": row["sig_color"], "gap": _f(row, "sig_gap"), "id": row.get("sig_id"),
             "cam_color": cam or None,
-            "stop_line": [list(offset_point(path, stop, l)[:2]) for l in (-half, half)]}
+            "stop_line": [list(offset_point(path, stop, lat)[:2]) for lat in (-half, half)]}
 
 
 def _json_default(obj):
@@ -148,6 +188,12 @@ def build_header(
         for k in _TWIN_KEYS:
             if k in twin:
                 head[k] = twin[k]
+    elif row.get("actors"):
+        head["ai_objects"] = sec("ai_objects", lambda: _ai_objects_from_actors(path, row), [])
+        head["ai_active"] = True
+    elif _truthy(row.get("ai_active")):
+        head["ai_objects"] = []
+        head["ai_active"] = True
     if fsd is not None:
         head["fsd"] = fsd
     return head
@@ -156,6 +202,7 @@ def build_header(
 class LiveSender:
     _ran_red_until, _section_errors, _section_first = -math.inf, 0, None
     _fsd = False
+    _ai_active = False
 
     def __init__(self, host: str, port: int, path: Path, cfg: SensorConfig = SensorConfig(),
                  fsd: bool = False):
@@ -292,8 +339,16 @@ class LiveSender:
             from adas.viz.fsd_layers import from_row
             fsd = self._section("fsd", lambda: from_row(row, self._path), None)
         head = build_header(seq, row, ego, self._path, self._section, twin=twin, fsd=fsd)
+        if twin is None:
+            if head.get("ai_active"):
+                self._ai_active = True
+            elif self._ai_active:
+                head.setdefault("ai_objects", [])
+                head["ai_active"] = True
         if self._road_due or seq % ROAD_EVERY == 0:
             head["road"] = [p.tolist() for p in boundary_polylines(self._path)]
+            head["route_xy"] = self._section("route_xy", lambda: _route_xy(self._path), [])
+            head["route_len_m"] = float(self._path.length)
             self._road_due = False
         blobs = []
         if frame is not None:

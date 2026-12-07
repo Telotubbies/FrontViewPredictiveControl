@@ -1,0 +1,186 @@
+{
+  "configById": {
+    "3D!adas_specialist_3d": {
+      "cameraState": {
+        "perspective": true,
+        "distance": 26.0,
+        "phi": 62.0,
+        "thetaOffset": -90.0,
+        "targetOffset": [6.0, 0.0, 0.5],
+        "target": [0.0, 0.0, 0.0],
+        "targetOrientation": [0.0, 0.0, 0.0, 1.0],
+        "fovy": 48.0,
+        "near": 0.2,
+        "far": 1200.0
+      },
+      "followMode": "follow-pose",
+      "followTf": "base_link",
+      "scene": {
+        "backgroundColor": "#0e121a",
+        "enableStats": true,
+        "labelScaleFactor": 1.0,
+        "transforms": {
+          "showLabel": false,
+          "editable": false,
+          "enablePreloading": true
+        }
+      },
+      "layers": {
+        "grid": {
+          "visible": true,
+          "drawBehind": false,
+          "frameLocked": true,
+          "label": "Ground Grid",
+          "instanceId": "grid",
+          "layerId": "foxglove.Grid",
+          "size": 120,
+          "divisions": 24,
+          "lineWidth": 1,
+          "color": "#1e2736",
+          "position": [0, 0, -0.05],
+          "rotation": [0, 0, 0]
+        }
+      },
+      "topics": {
+        "/adas/road": { "visible": true },
+        "/adas/fsd": { "visible": true },
+        "/adas/plan": { "visible": true },
+        "/adas/traffic": { "visible": true },
+        "/adas/ego": { "visible": true },
+        "/adas/ai_objects": { "visible": true },
+        "/adas/overlay": { "visible": true },
+        "/adas/actors": { "visible": false },
+        "/adas/lidar": {
+          "visible": true,
+          "colorField": "rgb",
+          "colorMode": "rgb",
+          "pointSize": 2.5,
+          "pointShape": "circle",
+          "decayTime": 0
+        }
+      },
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose"
+      }
+    },
+    "Image!route_map_birdeye": {
+      "cameraState": { "distance": 20, "perspective": true },
+      "imageMode": {
+        "imageTopic": "/adas/route_map",
+        "smooth": true
+      },
+      "foxglovePanelTitle": "Bird's-Eye Route Map (A -> B)"
+    },
+    "Image!camera_overlay": {
+      "imageMode": {
+        "imageTopic": "/adas/camera/overlay",
+        "smooth": true
+      },
+      "foxglovePanelTitle": "Front Camera + LaneSeg Overlay"
+    },
+    "Image!hud_cluster": {
+      "imageMode": {
+        "imageTopic": "/adas/hud",
+        "smooth": true
+      },
+      "foxglovePanelTitle": "ADAS HUD & Statechart"
+    },
+    "Image!speed_gauge": {
+      "imageMode": {
+        "imageTopic": "/adas/gauge_speed",
+        "smooth": true
+      },
+      "foxglovePanelTitle": "Speed Gauge"
+    },
+    "Image!trends_panel": {
+      "imageMode": {
+        "imageTopic": "/adas/trends",
+        "smooth": true
+      },
+      "foxglovePanelTitle": "Live Trends (Speed / e_y / Accel)"
+    },
+    "Image!ai_vs_truth": {
+      "imageMode": {
+        "imageTopic": "/adas/perception_cmp",
+        "smooth": true
+      },
+      "foxglovePanelTitle": "AI Perception vs Truth Audit"
+    },
+    "Image!can_ecu": {
+      "imageMode": {
+        "imageTopic": "/adas/can_ecu",
+        "smooth": true
+      },
+      "foxglovePanelTitle": "CAN-FD & ECU Diagnostics"
+    },
+    "Image!rules_events": {
+      "imageMode": {
+        "imageTopic": "/adas/rules",
+        "smooth": true
+      },
+      "foxglovePanelTitle": "Safety Monitors & Rules"
+    },
+    "TopicGraph!ros_graph": {
+      "foxglovePanelTitle": "ROS 2 Topic Graph"
+    },
+    "Tab!right_specialist_tabs": {
+      "activeTabIdx": 0,
+      "tabs": [
+        {
+          "title": "Telemetry & HUD",
+          "layout": {
+            "direction": "column",
+            "first": "Image!hud_cluster",
+            "second": {
+              "direction": "column",
+              "first": "Image!trends_panel",
+              "second": "Image!speed_gauge",
+              "splitPercentage": 62
+            },
+            "splitPercentage": 24
+          }
+        },
+        {
+          "title": "AI & Safety Audit",
+          "layout": {
+            "direction": "column",
+            "first": "Image!ai_vs_truth",
+            "second": "Image!rules_events",
+            "splitPercentage": 52
+          }
+        },
+        {
+          "title": "CAN-FD & Diagnostics",
+          "layout": {
+            "direction": "column",
+            "first": "Image!can_ecu",
+            "second": "TopicGraph!ros_graph",
+            "splitPercentage": 55
+          }
+        }
+      ]
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": { "speed": 1.0 },
+  "layout": {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "Image!route_map_birdeye",
+      "second": "Image!camera_overlay",
+      "splitPercentage": 62
+    },
+    "second": {
+      "direction": "row",
+      "first": "3D!adas_specialist_3d",
+      "second": "Tab!right_specialist_tabs",
+      "splitPercentage": 64
+    },
+    "splitPercentage": 24
+  }
+}

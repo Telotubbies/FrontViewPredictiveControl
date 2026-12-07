@@ -98,7 +98,7 @@ def _quat_m(m):
     if t > 0:
         s = math.sqrt(t + 1) * 2
         return ((m[2, 1] - m[1, 2]) / s, (m[0, 2] - m[2, 0]) / s, (m[1, 0] - m[0, 1]) / s, s / 4)
-    i = int(np.argmax(np.diag(m)))
+    i = int(np.argmax(np.diag(m[:3, :3])))
     j, k = (i + 1) % 3, (i + 2) % 3
     s = math.sqrt(1 + m[i, i] - m[j, j] - m[k, k]) * 2
     q = [0.0] * 4
@@ -137,19 +137,19 @@ def _fmt(v):
     return "-" if v is None else str(v)
 
 
+from geometry_msgs.msg import Point, TransformStamped  # noqa: E402
 from rclpy.node import Node  # noqa: E402  (ROS must be sourced)
 from rclpy.qos import QoSProfile  # noqa: E402
-from geometry_msgs.msg import Point, TransformStamped  # noqa: E402
 from sensor_msgs.msg import Image, PointCloud2, PointField  # noqa: E402
 from std_msgs.msg import ColorRGBA, Float64, String  # noqa: E402
 from tf2_msgs.msg import TFMessage  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fsd_scene  # noqa: E402
 import hud_gauges  # noqa: E402
 import panels  # noqa: E402  (sibling file; no adas package import)
 import scene3d  # noqa: E402
-import fsd_scene  # noqa: E402
 import sound  # noqa: E402
 import twin_panels  # noqa: E402
 
@@ -173,12 +173,14 @@ class LiveNode(Node):
                      ("lidar", PointCloud2), ("gauge_acc", Image), ("gauge_speed", Image), ("game", Image),
                      ("camera/overlay", Image), ("hud", Image), ("rules", Image),
                      ("trends", Image), ("params", Image), ("events", Image),
-                     ("can_ecu", Image), ("perception_cmp", Image)]}
+                     ("can_ecu", Image), ("perception_cmp", Image), ("route_map", Image)]}
         self.tf = self.create_publisher(TFMessage, "/tf", q)
         self.cols = {}
         self.tracker = scene3d.ObjectTracker()   # AI object velocities
         self.road = []
         self.road_msg = None   # cached lane surface + boundaries, rebuilt when the road changes
+        self.route_xy = []     # cached full A->B route polyline in ROS frame
+        self.route_len_m = 0.0
         self.received = self.bad_clients = 0
         self.live = {}         # topic -> {(ns, id)} of the markers last sent, to delete the ones gone
         self.last_t = {}       # throttle name -> header t of the last publish
@@ -201,7 +203,7 @@ class LiveNode(Node):
         while not self.stop.is_set():
             try:
                 c, _ = self.srv.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError:
                 return
@@ -291,6 +293,12 @@ class LiveNode(Node):
         self.tf.publish(TFMessage(transforms=tfs))
         if h.get("road"):
             self.road, self.road_msg = h["road"], None
+        if h.get("route_xy"):
+            self.route_xy = [(float(p[0]), -float(p[1])) for p in h["route_xy"]
+                             if isinstance(p, (list, tuple)) and len(p) >= 2]
+        rl = h.get("route_len_m")
+        if isinstance(rl, (int, float)) and not isinstance(rl, bool) and math.isfinite(rl):
+            self.route_len_m = float(rl)
         if self._due("road", h.get("t"), SLOW_HZ):
             if self.road_msg is None:
                 self.road_msg = self._road(now, z)
@@ -298,7 +306,7 @@ class LiveNode(Node):
         self._send("ego", self._specs(scene3d.ego_specs((x, y, z, yaw), h.get("values")), now))
         self._scene(h, now, (x, y, z, yaw))
         self._values(h.get("values") or {}, now, (x, y, z))
-        self._panels(h, now)
+        self._panels(h, now, (x, y, z, yaw))
         if "lidar" in blobs:
             self._lidar(blobs["lidar"], now, m[2, 3] - z if l2w is not None else SENSOR_HEIGHT_M)
         if "cam" in blobs:
@@ -387,7 +395,8 @@ class LiveNode(Node):
         /adas/ai_objects; simulator truth on /adas/actors only with --truth."""
         z = ego[2]
         self._send("actors", self._specs(scene3d.truth_specs(h, z, self.truth), now))
-        ai, cipv = scene3d.ai_specs(h, ego, self.tracker)
+        ai_h = dict(h, ai_objects=[]) if h.get("ai_active") and "ai_objects" not in h else h
+        ai, cipv = scene3d.ai_specs(ai_h, ego, self.tracker)
         plan = scene3d.plan_specs(h, ego, z)
         self._red_tail(h, plan)
         self._send("plan", self._specs(plan + scene3d.cipv_fence_specs(h, ego, cipv), now))
@@ -411,12 +420,31 @@ class LiveNode(Node):
                 sp["colors"] = band_tail_colors(sp["colors"], np.r_[seg, seg], stop - s0)
 
     def _overlay(self, h, now, ego):
-        """Steering / speed / limit text above the ego."""
-        sp = scene3d._text("overlay", 0, (ego[0], ego[1], ego[2] + 3.6), 0.9, overlay_text(h.get("values") or {}),
-                           (90 / 255, 200 / 255, 230 / 255))
-        self._send("overlay", self._specs([sp], now))
+        """Speed/limit (behind ego at local x=-3.5, y=0, z=2.2) and steering separated to avoid 3D text overlap."""
+        values = h.get("values") or {}
 
-    def _panels(self, h, now):
+        def num(k):
+            v = values.get(k)
+            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+        d = num("delta") if num("delta") is not None else num("delta_cmd")
+        v, lim = num("v"), num("v_limit")
+        c, s = math.cos(ego[3]), math.sin(ego[3])
+
+        def at(fwd, left, up):
+            return (ego[0] + fwd * c - left * s, ego[1] + fwd * s + left * c, ego[2] + up)
+
+        speed_txt = (f"{'-' if v is None else format(v * 3.6, '.1f')} km/h\n"
+                     f"limit {'-' if lim is None else format(lim * 3.6, '.0f')} km/h")
+        steer_txt = f"steer {'-' if d is None else format(math.degrees(d), '.1f')} deg"
+        col = (90 / 255, 200 / 255, 230 / 255)
+        specs = [
+            scene3d._text("overlay", 0, at(-3.5, 0.0, 2.2), 0.75, speed_txt, col),
+            scene3d._text("overlay", 1, at(-3.5, 2.5, 2.2), 0.65, steer_txt, col),
+        ]
+        self._send("overlay", self._specs(specs, now))
+
+    def _panels(self, h, now, ego=None):
         for line in panels.event_step(self.prev, h):
             self.events.appendleft(line)
         self.prev = h
@@ -435,6 +463,13 @@ class LiveNode(Node):
             self.pub["events"].publish(_image(safe(panels.draw_events, list(self.events), panels.EVENTS_SIZE), now))
             self.pub["can_ecu"].publish(_image(twin_panels.draw_can_ecu(h), now))
             self.pub["perception_cmp"].publish(_image(twin_panels.draw_perception_cmp(h), now))
+            if hasattr(panels, "render_route_map"):
+                ego_xy = (ego[0], ego[1]) if ego is not None else None
+                ego_yaw = ego[3] if ego is not None else 0.0
+                v_ego = float(values["v"]) if isinstance(values.get("v"), (int, float)) and not isinstance(values.get("v"), bool) and math.isfinite(values["v"]) else 0.0
+                s_prog = float(values["s"]) if isinstance(values.get("s"), (int, float)) and not isinstance(values.get("s"), bool) and math.isfinite(values["s"]) else 0.0
+                rm = panels.render_route_map(self.route_xy, ego_xy, ego_yaw, v_ego, s_prog, self.route_len_m)
+                self.pub["route_map"].publish(_image(rm, now))
         if self._due("table", t, panels.TABLE_HZ):
             self.pub["params"].publish(_image(safe(panels.draw_table, values, panels.TABLE_SIZE), now))
 
@@ -474,6 +509,9 @@ class LiveNode(Node):
 
 
 def _image(im, stamp):
+    if isinstance(im, np.ndarray):
+        from PIL import Image as PILImage
+        im = PILImage.fromarray(im, mode="RGB")
     m = Image()
     m.header.frame_id, m.header.stamp = "map", stamp
     m.width, m.height, m.encoding, m.step = im.width, im.height, "rgb8", 3 * im.width
@@ -489,7 +527,8 @@ def play(node, path):
             m = read_msg(f.read)
             if m is None:
                 return
-            t = float(m[0].get("t", 0.0))
+            raw_t = m[0].get("t")
+            t = float(raw_t) if raw_t is not None else 0.0
             t0 = t if t0 is None else t0
             w0 = time.time() if w0 is None else w0
             time.sleep(max(0.0, w0 + (t - t0) - time.time()))
@@ -499,6 +538,7 @@ def play(node, path):
 
 def _jpeg(color):
     import io
+
     from PIL import Image
     b = io.BytesIO()
     Image.new("RGB", (8, 6), color).save(b, "JPEG")
@@ -518,20 +558,25 @@ def _send(port, data):
 
 
 def self_check():
-    import math, os, struct, tempfile, threading
+    import math
+    import os
+    import struct
+    import tempfile
+    import threading
+
     import numpy as np
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.node import Node
+    from sensor_msgs.msg import Image, PointCloud2
     from std_msgs.msg import Float64
     from visualization_msgs.msg import Marker, MarkerArray
-    from sensor_msgs.msg import Image, PointCloud2
 
     rclpy.init()
     rec = os.path.join(tempfile.mkdtemp(prefix="fvpc_sc_"), "rec.bin")
     node = LiveNode("127.0.0.1", 0, rec, truth=True)
     sub = Node("adas_selfcheck_sub")
-    names = ("ego", "v", "gap", "road", "act", "plan", "pc", "img", "hud", "rules", "trends", "txt", "events", "traffic", "ai", "acc", "spd", "game")
+    names = ("ego", "v", "gap", "road", "act", "plan", "pc", "img", "hud", "rules", "trends", "txt", "events", "traffic", "ai", "acc", "spd", "game", "route_map")
     got = {n: [] for n in names}
     sub.create_subscription(Float64, "/adas/num/v", lambda m: got["v"].append(m.data), 50)
     sub.create_subscription(Float64, "/adas/num/gap", lambda m: got["gap"].append(m.data), 50)
@@ -546,7 +591,7 @@ def self_check():
     sub.create_subscription(PointCloud2, "/adas/lidar", lambda m: got["pc"].append(m), 50)
     for key, topic in (("img", "camera/overlay"), ("hud", "hud"), ("rules", "rules"), ("trends", "trends"),
                        ("txt", "params"), ("events", "events"), ("acc", "gauge_acc"),
-                       ("spd", "gauge_speed"), ("game", "game")):
+                       ("spd", "gauge_speed"), ("game", "game"), ("route_map", "route_map")):
         sub.create_subscription(Image, "/adas/" + topic, got[key].append, 50)
     ex = SingleThreadedExecutor()
     ex.add_node(node)
@@ -569,6 +614,7 @@ def self_check():
           "objects": [{"id": 1, "box": box, "speed": 3.0, "lead": True, "vru": False}],
           "ai_objects": [{"id": 1, "x": 22.0, "y": 4.0, "length": 4.0, "width": 1.8, "cls": "vehicle"}],
           "path_ahead": [[10, 2], [12, 2], [14, 2]],
+          "route_xy": [[0, 2], [10, 2], [25, 2], [40, 6]], "route_len_m": 42.0,
           "signal": {"color": "RED", "gap": 12.0, "id": 5, "cam_color": "RED", "stop_line": [[22, 0.5], [22, 4.0]]},
           "fsd": {"banner": {"state": "ENGAGED", "text": "Yielding to pedestrian"}, "occ": {"res": 0.5, "cells": [[20, 3]]},
                   "lanes": [[[10, 0], [20, 0]]], "traj": [[10, 2, 5.0], [14, 2, 8.0]],
@@ -584,7 +630,9 @@ def self_check():
     _send(port, struct.pack(">I", 2_000_000) + b"junk")  # header over the 1 MB limit
     assert spin_until(lambda: node.bad_clients == 1), "malformed client not counted"
     _send(port, m3)  # node must still serve new clients
-    done = lambda: all(len(got[n]) >= 3 for n in ("gap", "act", "plan", "traffic", "ai", "acc", "game", "hud", "rules", "trends", "events"))         and len(got["txt"]) >= 2
+    def done():
+        return (all(len(got[n]) >= 3 for n in ("gap", "act", "plan", "traffic", "ai", "acc", "game", "hud", "rules", "trends", "events", "route_map"))
+                and len(got["txt"]) >= 2)
     assert spin_until(done), f"after bad client: { {n: len(g) for n, g in got.items()} }"
 
     assert got["v"] == [5.0, 6.0, 6.0], got["v"]
@@ -597,7 +645,7 @@ def self_check():
     assert xyz[:, 4].view(np.uint32)[0] == 0xFFFF00, "z=0 in a lidar 2 m above ground is 2 m high: yellow"
     sizes = {"hud": panels.HUD_SIZE, "rules": panels.RULES_SIZE, "trends": panels.TRENDS_SIZE,
              "txt": panels.TABLE_SIZE, "events": panels.EVENTS_SIZE, "acc": hud_gauges.GAUGE_SIZE,
-             "spd": hud_gauges.GAUGE_SIZE, "game": panels.GAME_SIZE}
+             "spd": hud_gauges.GAUGE_SIZE, "game": panels.GAME_SIZE, "route_map": panels.ROUTE_MAP_SIZE}
     for n, size in sizes.items():
         assert all((m.width, m.height) == size for m in got[n]), (n, size)
         assert np.frombuffer(bytes(got[n][0].data), np.uint8).std() > 5, f"{n} panel is blank"
