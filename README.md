@@ -76,15 +76,36 @@ flowchart LR
 | ![Lane Keep Demo](docs/media/clips/demo_lane_keep.gif) | ![ACC AEB Demo](docs/media/clips/demo_acc_aeb.gif) | ![VRU Crossing Demo](docs/media/clips/demo_vru_ped.gif) |
 | [Full MP4](docs/media/clips/Town04_Opt_s00_ey050_v139_ey0_0p5.mp4) | [Full MP4](docs/media/clips/Town10HD_Opt_s02_ey000_v139_lead_brake.mp4) | [Full MP4](docs/media/clips/vru_ped_40_time.mp4) |
 
-### Visual Proofs & HMI Previews
+### Real Live Driving Screenshots (RViz2 FSD, LiDAR HUD & Perception)
 
-| Bird's-Eye `A -> B` Route Map (Forza 6 Risk) | 4-Camera Surround Mosaic + BSW |
+| P8 Live FSD Layers in RViz2 (`ENGAGED`, `max\|e_y\| 0.034 m`) | LiDAR HUD with Live Detections |
 | :---: | :---: |
-| ![Bird's-Eye Map](docs/media/screens/birdeye_route_map_preview.png) | ![4-Cam Surround Mosaic](docs/media/screens/multicam_mosaic_preview.png) |
+| ![P8 Live FSD](docs/media/screens/p8_live_s25.png) | ![LiDAR HUD](docs/media/screens/hud_v8_yolo26.png) |
 
-| LaneSeg U-Net R18 Camera Proof (RGB -> Prob -> Fit) | `REAL` 180s Multi-Lane Overtake Telemetry (`0 Collisions`) |
+| M7 Live Closed-Loop Drive (`n=800`, `max\|e_y\| 0.103 m`) | RViz2 ADAS Command Center (Full Live View) |
+| :---: | :---: |
+| ![M7 Live Drive](docs/media/screens/m7_live_s45.png) | ![RViz Command Center](docs/media/screens/rviz_final_1203.png) |
+
+| Real Camera LaneSeg U-Net R18 (RGB -> Prob -> Fit) | `REAL` 180s Live Drive Telemetry (`1,452 m`, `0 Collisions`) |
 | :---: | :---: |
 | ![LaneSeg Proof](docs/media/screens/lane_perception_proof.png) | ![REAL 180s Telemetry](docs/media/screens/foxglove_run2_summary.png) |
+
+---
+
+## ADAS Subsystems (`adas/`)
+
+| Package | What It Does |
+|---|---|
+| `core/` & `vehicle/` & `road/` | Immutable SI data contracts, kinematic bicycle + dynamic single-track plant, arc-length curvature paths |
+| `perception/` | 360° PointPillars 3D LiDAR (`pp-det`/`pp-surround`), `LaneSeg` U-Net R18 (FP16), BEV occupancy grid, Radar, IMM/CV tracker |
+| `localization/` | LiDAR Scan-to-Map (`small_gicp`) + Robust Frenet/Pose EKF with GNSS bias & ZUPT |
+| `prediction/` & `planning/` | MTR-lite learned predictor + IDM/CTRV, A* lane-graph router, Werling Frenet lattice, Apollo PJSO QP, tactical overtake behavior |
+| `features/` & `control/` | ACC (Stop&Go), AEB, LDW/LKA, BSW/LCA, TSR, VRU caution, LTV Lateral MPC (DAQP), Longitudinal FF + PI |
+| `safety/` & `supervisor/` | Runtime monitors M1–M9, RSS safety shield (Python + C++20), safety envelope, table-driven Supervisor statechart |
+| `canbus/` & `hmi/` | CAN-FD frames with SAE J1850 CRC-8, deterministic fault-injection bus, DMS escalation & override detection |
+| `carla_bridge/` & `eval/` | CARLA 1.0 `--sensor-only` guard (`TruthOracle`), 4-camera `SurroundCamRig`, 36+4 Leaderboard `SIM`/`REAL` evaluator |
+| `viz/` & `ros/` | Live TCP:5600 bridge, Forza 6 dynamic braking chevrons, Bird's-Eye `A -> B` map, 4-mode RViz2 Top-Bar Cockpit, Foxglove Specialist suite |
+| `native/` | Strangler-pattern opt-in bridge (`impl: python \| native`) to C++20 `libadas_native.so` (`atol 1e-9`) |
 
 ---
 
