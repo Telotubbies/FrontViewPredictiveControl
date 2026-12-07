@@ -1,0 +1,53 @@
+"""Thin Strangler-pattern native bridge selecting `"python"` (default) or `"native"` (C++20)."""
+
+from __future__ import annotations
+
+from adas.native.loader import (
+    ADAS_ERR_INVALID_ARG,
+    ADAS_ERR_NON_FINITE,
+    ADAS_ERR_NULL_PTR,
+    ADAS_OK,
+    DEFAULT_IMPL,
+    DEFAULT_NATIVE_LIB_PATH,
+    ImplKind,
+    ModuleKind,
+    NativeLongitudinal,
+    NativeRss,
+    is_native_available,
+    load_native_lib,
+    native_clamp,
+    native_d_lat_min,
+    native_d_lon_min,
+    native_kinematic_to_command,
+    native_proper_response,
+    native_resistance_ff,
+    native_speed_step,
+    native_version,
+    native_wrap_angle,
+    select_impl,
+)
+
+__all__ = [
+    "ADAS_ERR_INVALID_ARG",
+    "ADAS_ERR_NON_FINITE",
+    "ADAS_ERR_NULL_PTR",
+    "ADAS_OK",
+    "DEFAULT_IMPL",
+    "DEFAULT_NATIVE_LIB_PATH",
+    "ImplKind",
+    "ModuleKind",
+    "NativeLongitudinal",
+    "NativeRss",
+    "is_native_available",
+    "load_native_lib",
+    "native_clamp",
+    "native_d_lat_min",
+    "native_d_lon_min",
+    "native_kinematic_to_command",
+    "native_proper_response",
+    "native_resistance_ff",
+    "native_speed_step",
+    "native_version",
+    "native_wrap_angle",
+    "select_impl",
+]

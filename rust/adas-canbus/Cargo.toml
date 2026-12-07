@@ -1,0 +1,10 @@
+[package]
+name = "adas-canbus"
+description = "CAN-FD DBC frame pack/unpack, SAE J1850 CRC-8, and deterministic fault-injection virtual bus (port of adas/canbus)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]

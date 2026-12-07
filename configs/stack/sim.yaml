@@ -1,0 +1,63 @@
+# Versioned SIM Stack Configuration
+# Matches CONFIGS["SIM"] + COMMON in adas/eval/leaderboard.py.
+# Truth-assisted perception (upper reference); NOT for sensor-only REAL evaluation.
+# Status: [SIM-CARLA, not validated]
+
+schema_version: 1
+profile: SIM
+sensor_only: false
+
+simulation:
+  npc_count: 10
+  lights_enabled: true
+  dt_s: 0.05
+  rate_hz: 20.0
+
+perception:
+  object_source: oracle
+  imm_tracker: true
+  perception_health: true
+  vru_caution: true
+  lane_kappa_max: 0.25 # [1/m]
+
+prediction:
+  enabled: true
+
+planning:
+  lattice: true
+  pjso: true
+  j_kappa_cap: 2.5 # [m/s^3]
+
+control:
+  caution_after_cap: true
+  acc_auto_resume: true
+  safe_stop_recover_s: 3.0 # [s]
+
+# Strangler-Fig native implementation switches (CPP_RUST_MIGRATION.md §2.5).
+# Default is "python" until C++/Rust parity and CARLA G5 gates pass.
+native:
+  rss: python # python | native
+  longitudinal: python # python | native
+  lateral_mpc: python # python | native
+  ekf: python # python | native
+  supervisor: python # python | native
+  monitors: python # python | native
+
+cli_flags_equivalent:
+  - "--lattice"
+  - "--perception-health"
+  - "--imm-tracker"
+  - "--vru-caution"
+  - "--j-kappa-cap"
+  - "2.5"
+  - "--lights"
+  - "--npc"
+  - "10"
+  - "--caution-after-cap"
+  - "--safe-stop-recover"
+  - "3.0"
+  - "--acc-auto-resume"
+  - "--lane-kappa-max"
+  - "0.25"
+  - "--prediction"
+  - "--pjso"

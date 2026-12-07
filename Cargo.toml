@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "rust/adas-supervisor",
+    "rust/adas-monitors",
+    "rust/adas-canbus",
+    "rust/adas-telemetry",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Telotubbies/FrontViewPredictiveControl"
+rust-version = "1.75"
