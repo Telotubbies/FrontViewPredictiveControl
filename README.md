@@ -24,47 +24,55 @@
 
 ---
 
-## System Architecture
+## System Architecture & Real-Time Data Flow
+
+> Full formal enterprise specification (interfaces, SI frames, latency budgets, Supervisor statechart, hardware allocation):
+> **[`docs/design/SYSTEM_ARCHITECTURE_AND_DATAFLOW.md`](docs/design/SYSTEM_ARCHITECTURE_AND_DATAFLOW.md)**
 
 <p align="center">
   <img src="docs/media/architecture_diagram.png" alt="FrontViewPredictiveControl ADAS Architecture" width="100%" />
 </p>
 
-### Dataflow Overview (Mermaid)
+### 5-Layer Enterprise Architecture (Formal Dataflow)
 
 ```mermaid
-flowchart LR
-    subgraph SIM["Simulation & Native Compute"]
-        CARLA["CARLA 1.0<br/>(--sensor-only Guard)"]
-        CPP["C++20 Compute<br/>(RSS / Longitudinal)"]
-        RUST["Rust 2021 Services<br/>(Supervisor / M1-M9 / CAN)"]
+flowchart TB
+    subgraph L1["Layer 1 — Simulation & Sensor Ingress (CARLA 1.0 / --sensor-only Guard)"]
+        direction LR
+        SENS["RGB + 4-Cam Surround + 32-Ch LiDAR<br/>+ Radar + GNSS (5 Hz) + IMU + Wheel"]
+        GUARD["LoopSession / GuardedWorld<br/>(TruthLeakError Enforcement)"]
     end
 
-    subgraph PER["Perception & Localization (GPU FP16/TF32)"]
-        LANE["LaneSeg U-Net R18<br/>(IoU 0.813)"]
-        PP["360° PointPillars<br/>+ Radar + IMM"]
-        LOC["LiDAR Scan-to-Map<br/>(GICP) + Robust EKF"]
+    subgraph L2["Layer 2 — Perception & Localization (GPU FP16/TF32 + Parallel Pool)"]
+        direction LR
+        LANE["LaneSeg U-Net R18<br/>(640x352 FP16, IoU 0.813)"]
+        PP["360° PointPillars + BEV Grid<br/>+ Ego-Lane Corridor + IMM"]
+        LOC["Async small_gicp (10 Hz)<br/>+ Robust EKF (GNSS Bias + ZUPT)"]
     end
 
-    subgraph CTRL["Planning, Control & Safety (20 Hz)"]
-        PLAN["Frenet Lattice + PJSO QP<br/>+ Overtake Behavior"]
-        MPC["LTV Lateral MPC<br/>+ Lon FF/PI"]
-        RSS["RSS Safety Shield<br/>+ Supervisor Statechart"]
+    subgraph L3["Layer 3 — Prediction & Planning (20 Hz)"]
+        direction LR
+        PRED["MTR-lite Trajectory Predictor<br/>(ADE 1.395 m) + A* Router"]
+        PLAN["Behavior FSM (Overtake/Abort/Evade)<br/>+ Frenet Lattice + Apollo PJSO QP"]
     end
 
-    subgraph HMI["Presentation & Specialist HMI"]
-        RVIZ["RViz2 4-Mode Cockpit<br/>(Forza 6 Line + Bird's-Eye A->B)"]
-        FG["Foxglove Studio<br/>(ws://localhost:8765)"]
-        CAM4["4-Cam Surround Mosaic<br/>+ BSW Alerts"]
+    subgraph L4["Layer 4 — Control, Arbitration & Formal Safety (C++20 / Rust 2021)"]
+        direction LR
+        CTRL["LTV Lateral MPC (DAQP)<br/>+ Longitudinal FF/PI (C++20)"]
+        SAFE["Single-Writer Arbiter + RSS Shield (C++20)<br/>+ Monitors M1-M9 & Supervisor (Rust)"]
     end
 
-    CARLA -->|"RGB / LiDAR / Radar / IMU / GNSS"| PER
-    PER -->|"Lanes / 3D Objects / Pose"| CTRL
-    CTRL <-->|"Strangler Bridge (atol 1e-9)"| CPP
-    CTRL -.->|"Safety Contract"| RUST
-    CTRL -->|"ActuatorCmd (delta, accel)"| CARLA
-    PER -->|"TCP:5600 -> ROS 2"| HMI
-    CTRL -->|"FSD Layers & Telemetry"| HMI
+    subgraph L5["Layer 5 — Specialist HMI & SDLC Gates"]
+        direction LR
+        HMI["TCP:5600 -> ROS 2 Jazzy (24 Topics)<br/>RViz2 4-Mode Cockpit + Foxglove (ws:8765)"]
+        CI["Bit-Identical Parity Gate (ident.py)<br/>+ CTest (-Werror) + MLOps Manifest"]
+    end
+
+    SENS --> GUARD --> LANE & PP & LOC
+    LANE & PP & LOC --> PRED --> PLAN --> CTRL --> SAFE
+    SAFE -->|"ActuatorCmd (delta, accel) + CAN-FD CRC-8"| GUARD
+    L2 & L3 & L4 -.->|"Read-Only Telemetry + Forza 6 / Bird's-Eye A->B"| HMI
+    SAFE -.->|"G4/G5 Verification"| CI
 ```
 
 ---
