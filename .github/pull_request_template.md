@@ -1,29 +1,49 @@
-## Summary
+<!-- Provenance: Updated per docs/process/SDLC.md §6 (PR template), §12 (Change classes), and §16 (Definition of Done). -->
 
-<!-- 1-2 บรรทัด อธิบายสิ่งที่ PR นี้ทำ -->
+## Problem
 
-## Changes
+<!-- What issue, metric miss, or requirement motivates this change? -->
 
-<!-- รายการไฟล์/โมดูลที่เปลี่ยน + สิ่งที่เปลี่ยน -->
+## Change
 
-- `path/to/file.py` — <description>
-- `config.yaml` — <parameter changed + reason>
+<!-- Concise summary of the implementation or documentation change. -->
+- `path/to/file.py` — `<description>`
 
-## Testing
+## Change Class (SDLC §12)
 
-<!-- ผล test ที่รัน -->
+<!-- Select one: Docs | Chore | Feature (opt-in) | Default change | Safety | Release -->
+- [ ] `Docs` (`docs/**` only — phase 3 + review)
+- [ ] `Chore` (CI, tooling, refactor without behaviour change — phases 3–4, parity required)
+- [ ] `Feature (opt-in)` (behind flag/config — phases 1–5, CARLA smoke)
+- [ ] `Default change` (flag/config default flip or model promotion — phases 1–5, full suite)
+- [ ] `Safety` (monitors, RSS, AEB, supervisor, actuation limits — all phases + safety owner sign-off)
+- [ ] `Release` (version bump / tag — phase 5 full + holdout, phase 6)
 
-- [ ] Unit tests: `pytest tests/test_lane_mpc.py tests/test_reference.py tests/test_safety_override.py tests/test_stuck_recovery.py tests/test_improved_lane_fitting.py -v`
-- [ ] CI: GitHub Actions ผ่าน (lint + unit-tests job)
-- [ ] Integration test (ถ้ากระทบ control/perception): รันบน CARLA จริง
+## REQ IDs
 
-## Related modules
+<!-- List affected REQ-<AREA>-<NNN> IDs (e.g., REQ-SAF-001) and confirm adas/safety/docs/REQUIREMENTS_TRACE.md is updated if applicable. -->
+- `REQ-...`
 
-<!-- กระทบโมดูลไหน: control / perception / safety / alg / core / gui -->
+## Evidence
 
-## Safety checklist (ถ้ากระทบ control/safety)
+<!-- Paste exact commands and measured numbers (tests, identity/parity, CARLA smoke/full suite). -->
+- **Unit / Integration:** `pytest adas/tests -v`
+- **Identity / Parity (`tools/parity/`):** `<N/A or result>`
+- **CARLA Validation (`docs/reports/YYYY-MM-DD-<topic>.md`):** `<N/A or link + key metrics>`
 
-- [ ] MPC fallback (Pure Pursuit) ทำงานเมื่อ solver fail
-- [ ] `|δ| ≤ MPC_MAX_STEER` และ rate limit ไม่ถูกละเมิด
-- [ ] Safety override เบรกเมื่อ CTE > threshold
-- [ ] Stuck recovery กลับสู่ idle ได้ ไม่ loop ค้าง
+## Risk
+
+<!-- What could go wrong? ODD, latency, safety envelope, or regression risk. -->
+
+## Rollback
+
+<!-- How to revert safely (e.g., flip opt-in flag off, revert config, revert commit). -->
+
+## Definition of Done (SDLC §16)
+
+- [ ] Requirement / issue linked; acceptance criteria met with numbers.
+- [ ] Opt-in or default-change class handled per SDLC §12.
+- [ ] Unit tests added; CI green (lint, types, unit, identity/parity, builds).
+- [ ] CARLA smoke (behaviour changes) or full suite (default/safety changes) — no regression.
+- [ ] Docs, trace table (`REQUIREMENTS_TRACE.md`), `CHANGELOG.md`, and `models/manifest.yaml` updated as applicable.
+- [ ] Reviewed and approved (Tech lead for G3; Safety owner for safety-class changes).

@@ -1,0 +1,49 @@
+name: C++20 CI (SDLC G4)
+
+on:
+  push:
+    branches: [adas, main]
+  pull_request:
+    branches: [adas, main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: C++20 Build & CTest (-Wall -Wextra -Werror)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install C++20 build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+      - name: Configure (CMake preset default)
+        run: cmake --preset default
+      - name: Build
+        run: cmake --build --preset default
+      - name: Test (CTest)
+        run: ctest --preset default --output-on-failure
+
+  sanitizers:
+    name: C++20 ASan + UBSan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install C++20 build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build clang
+      - name: Configure with ASan/UBSan
+        env:
+          CXX: clang++
+        run: |
+          cmake -S . -B build-san -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror"
+      - name: Build with ASan/UBSan
+        run: cmake --build build-san
+      - name: Test with ASan/UBSan
+        run: ctest --test-dir build-san --output-on-failure
