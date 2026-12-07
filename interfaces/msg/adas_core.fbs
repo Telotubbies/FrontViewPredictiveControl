@@ -1,0 +1,140 @@
+// Core ADAS message contracts — Single Source of Truth (SDLC §4, CPP_RUST_MIGRATION §2.3).
+//
+// Conventions:
+// - Units: SI (meters [m], seconds [s], radians [rad], m/s, m/s^2, 1/m).
+// - Vehicle / CARLA left-handed frame: x forward, y right, z up, yaw clockwise.
+// - Path (Frenet) frame: s forward along reference path, e_y (and y_rel) right-positive.
+
+namespace adas.msg;
+
+enum SupState : byte {
+  INIT = 0,
+  STANDBY = 1,
+  ENGAGED = 2,
+  DEGRADED = 3,
+  MRM = 4,
+  SAFE_STOP = 5,
+  FAULT = 6,
+  SHUTDOWN = 7
+}
+
+enum ObjectKind : byte {
+  VEHICLE = 0,
+  PEDESTRIAN = 1,
+  SIGN = 2
+}
+
+enum LatSource : byte {
+  MPC = 0,
+  LQR = 1,
+  PURE_PURSUIT = 2,
+  STANLEY = 3,
+  HOLD = 4,
+  DRIVER = 5
+}
+
+enum LonSource : byte {
+  SPEED = 0,
+  ACC = 1,
+  AEB = 2,
+  MRM = 3,
+  FAULT = 4,
+  DRIVER = 5,
+  HOLD = 6
+}
+
+enum IndicatorLamp : byte {
+  NONE = 0,
+  LEFT = 1,
+  RIGHT = 2
+}
+
+// Vehicle pose, kinematics, and path-frame state at one 20 Hz tick.
+table EgoState {
+  timestamp_s: double;     // monotonic simulation or wall-clock time [s]
+  x_m: double;             // world X [m]
+  y_m: double;             // world Y [m]
+  z_m: double;             // world Z [m]
+  yaw_rad: double;         // world yaw, clockwise positive [rad]
+  v_mps: double;           // longitudinal speed [m/s]
+  a_mps2: double;          // longitudinal acceleration [m/s^2]
+  a_y_mps2: double;        // lateral acceleration, right positive [m/s^2]
+  s_m: double;             // Frenet station along reference path [m]
+  e_y_m: double;           // Frenet lateral offset from path centre, right positive [m]
+  e_psi_rad: double;       // Frenet heading error w.r.t. path tangent [rad]
+  valid: bool = true;
+}
+
+// Ego-lane cubic polynomial and Frenet lane estimate in the vehicle/path frame.
+// Polynomial: y(x) = c0 + c1*x + c2*x^2 + c3*x^3 (x forward [m], y right [m]).
+table LanePoly {
+  timestamp_s: double;     // measurement timestamp [s]
+  c0_m: double;            // lateral offset at x=0 [m]
+  c1_rad: double;          // heading slope dy/dx at x=0 [rad]
+  c2_inv_m: double;        // half-curvature term [1/m]
+  c3_inv_m2: double;       // curvature-rate term [1/m^2]
+  e_y_m: double;           // lateral offset from lane centre, right positive [m]
+  e_psi_rad: double;       // heading error w.r.t. lane tangent [rad]
+  kappa_inv_m: double;     // lane centre curvature at vehicle [1/m]
+  width_m: double = 3.5;   // lane width [m]
+  confidence: float = 1.0; // detector/fusion confidence in [0.0, 1.0]
+  valid: bool = true;
+}
+
+// Tracked 3D obstacle in the path-relative (Frenet) frame.
+table Obstacle3D {
+  track_id: uint32;
+  x_rel_m: double;         // longitudinal bumper-to-bumper gap along ego path [m]
+  y_rel_m: double;         // lateral offset of target centre from ego path, right positive [m]
+  v_rel_x_mps: double;     // target speed minus ego speed along path [m/s]
+  v_rel_y_mps: double;     // lateral rate of y_rel w.r.t. ego path [m/s]
+  a_x_mps2: double;        // target absolute longitudinal acceleration [m/s^2]
+  length_m: float = 4.7;   // bounding-box length [m]
+  width_m: float = 1.85;   // bounding-box width [m]
+  height_m: float = 1.5;   // bounding-box height [m]
+  kind: ObjectKind = VEHICLE;
+  speed_limit_mps: float = -1.0; // valid when kind == SIGN and >= 0 [m/s]
+  confidence: float = 1.0; // tracker confidence in [0.0, 1.0]
+  t_meas_s: double;        // last measurement timestamp [s]
+}
+
+// Arbitrated actuator command written once per tick (ARB-01).
+table ControlCmd {
+  timestamp_s: double;     // command timestamp [s]
+  delta_rad: double;       // road-wheel steering angle, > 0 right [rad]
+  accel_mps2: double;      // longitudinal acceleration command [m/s^2]
+  hand_brake: bool = false;
+  indicator: IndicatorLamp = NONE;
+  hazard: bool = false;
+  lat_source: LatSource = HOLD;
+  lon_source: LonSource = HOLD;
+  ok: bool = true;
+}
+
+// Aggregated runtime monitor health (M1-M9) and RSS/AEB status.
+table SafetyStatus {
+  timestamp_s: double;     // evaluation timestamp [s]
+  fatal: bool = false;
+  recoverable: bool = false;
+  frame_stall: bool = false;
+  collision: bool = false;
+  loc_lost: bool = false;  // M9 localization integrity lost
+  rss_safe: bool = true;   // RSS longitudinal + lateral check result
+  aeb_asserting: bool = false;
+  lane_age_s: double = 0.0;
+  lane_confidence: float = 1.0;
+  solver_fail_count: uint32 = 0;
+  reasons: [string];
+}
+
+// Supervisor statechart output per tick.
+table SupervisorState {
+  timestamp_s: double;     // tick timestamp [s]
+  state: SupState = INIT;
+  prev_state: SupState = INIT;
+  time_in_state_s: double = 0.0;
+  health_ok: bool = false;
+  last_transition_id: string;
+}
+
+root_type SupervisorState;

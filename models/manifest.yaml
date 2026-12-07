@@ -1,0 +1,101 @@
+# MLOps Model Registry
+# Provenance: Created per docs/process/SDLC.md §9 (Registry rule: id <task>-<arch>-<data>-v<N>,
+# path/URL, sha256, license, base_weights, metrics, dataset_version, status).
+# Grounded in docs/design/TRAINING.md, docs/design/OPEN_SOURCE_COMPONENTS.md,
+# docs/project_design/MODEL_CARD.md, and adas/eval/leaderboard.py.
+
+schema_version: 1
+provenance:
+  sdlc_section: "docs/process/SDLC.md#9-ml-lifecycle-mlops"
+  source_docs:
+    - "docs/design/TRAINING.md"
+    - "docs/design/OPEN_SOURCE_COMPONENTS.md"
+    - "docs/project_design/MODEL_CARD.md"
+  storage_root: "~/fvpc_models"
+
+models:
+  - id: det-pointpillars-carla24-v1
+    task: detection_3d_lidar
+    arch: PointPillars
+    path: "~/fvpc_models/pointpillars/carla_ft.pth"
+    sha256: "c56dfd71705dfad7f8799eb882e4eac62297338305f94f45b4cc385b6530017e"
+    license: MIT
+    base_weights:
+      name: zhulf0804/PointPillars KITTI epoch_160
+      url: "https://github.com/zhulf0804/PointPillars"
+      commit: "620e6b0"
+      local_path: "~/fvpc_models/pointpillars/kitti_epoch_160.pth"
+    dataset_version: "carla_det_v1"
+    training:
+      script: "adas/train/lidar_det.py"
+      epochs: 12
+      lr: 1.0e-4
+      notes: "24 CARLA drives, walkers oversampled 4x, BN frozen; crashed in epoch 12 with CUDA assert, best checkpoint kept."
+    metrics:
+      val_split: "every_5th_drive"
+      precision: 0.64
+      recall: 0.67
+      recall_car: 0.66
+      recall_pedestrian: 0.91
+      centre_error_m: 0.19
+    status: active_real_opt_in
+
+  - id: lane-unet_r18-carla-v1
+    task: lane_segmentation
+    arch: UNet-ResNet18
+    path: "~/fvpc_models/lane/unet_r18.pth"
+    sha256: "9b28c6e03a98f6b419da467136261a283161e3155371de824e44cfebb0e8c14b"
+    license: "MIT (segmentation_models_pytorch 0.5.0) / Apache-2.0 (timm 1.0.15)"
+    base_weights:
+      name: ImageNet ResNet-18 (timm)
+      url: "https://github.com/qubvel-org/segmentation_models.pytorch"
+      local_path: null
+    dataset_version: "carla_det_v1"
+    training:
+      script: "adas/train/lane_seg.py"
+      epochs: 12
+      labels: "CARLA semantic camera tag 24 (road lines, offline)"
+    metrics:
+      val_split: "every_5th_drive"
+      val_iou: 0.813
+    status: active_real_opt_in
+
+  - id: pred-mtr_lite-carla-v1
+    task: trajectory_prediction
+    arch: MTR-lite (GRU + HD-map lane polyline encoder, 3 modes)
+    path: "~/fvpc_models/pred/mtr_lite.pth"
+    sha256: "70da335671416323b72b3d11ae4c5d0af60a9dddaf94e7c5216b8a08e245ccf2"
+    license: "Own code (Apache-2.0 / repo license)"
+    base_weights:
+      name: scratch
+      url: null
+      local_path: null
+    dataset_version: "carla_det_v1"
+    training:
+      script: "adas/train/trajectory.py"
+      inputs: "HD-map lanes + 20 Hz tracked actor histories"
+    metrics:
+      val_split: "every_5th_drive"
+      ade_m: 1.395
+      baseline_idm_ctrv_ade_m: 1.726
+    status: active_real_opt_in
+
+  - id: det-yolo26n-coco-v1
+    task: detection_2d_rgb
+    arch: YOLO26n
+    path: "~/fvpc_adas/models/yolo26n.pt"
+    sha256: null # Not present on current host; verify sha256 before any deployment
+    license: AGPL-3.0
+    base_weights:
+      name: ultralytics 8.4.226 COCO pretrained
+      url: "https://docs.ultralytics.com/models/yolo26/"
+      local_path: null
+    dataset_version: "coco_shipped"
+    training:
+      script: null
+      notes: "Used only in deprecated SIM/shadow config B/C (adas/eval/leaderboard.py); deliberately excluded from REAL path due to AGPL-3.0 license."
+    metrics:
+      carla_recall_40m: 0.667
+      trt_fp32_p50_ms: 2.08
+      trt_fp32_p99_ms: 2.18
+    status: deprecated_sim_only

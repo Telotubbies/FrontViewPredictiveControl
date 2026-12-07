@@ -1,0 +1,37 @@
+# CODEOWNERS — mapped 1:1 to SDLC §1 Roles (.claude/agents/)
+# Author of a change never approves its own Gate G3.
+
+# Architecture, interfaces & process (Tech Lead)
+/docs/adr/                    @tech-lead
+/docs/design/                 @tech-lead
+/docs/process/                @tech-lead
+/interfaces/                  @tech-lead
+/CMakeLists.txt               @tech-lead
+/Cargo.toml                   @tech-lead
+
+# Safety-relevant paths require BOTH Tech Lead and Safety Owner (SDLC §6 & §11)
+/adas/safety/                 @tech-lead @safety-owner
+/adas/supervisor/             @tech-lead @safety-owner
+/cpp/adas_safety/             @tech-lead @safety-owner
+/rust/adas-supervisor/        @tech-lead @safety-owner
+/rust/adas-monitors/          @tech-lead @safety-owner
+/docs/safety/                 @safety-owner
+
+# Control, planning & native compute
+/adas/control/                @dev-control
+/adas/planning/               @dev-control
+/cpp/                         @dev-control
+
+# Perception, localization, prediction & MLOps
+/adas/perception/             @dev-ai
+/adas/localization/           @dev-ai
+/adas/prediction/             @dev-ai
+/adas/train/                  @dev-ai
+/models/                      @dev-ai
+/data/                        @dev-ai
+
+# Verification, CI & releases
+/adas/tests/                  @qa-reviewer
+/tools/                       @qa-reviewer
+/.github/                     @git-ops @tech-lead
+/CHANGELOG.md                 @git-ops

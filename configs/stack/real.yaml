@@ -1,0 +1,117 @@
+# Versioned REAL (Sensor-Only) Stack Configuration
+# Matches CONFIGS["REAL"] + COMMON in adas/eval/leaderboard.py.
+# Online path reads ONLY onboard sensors + offline HD map (SDLC §4 truth boundary).
+# Status: [SIM-CARLA, not validated]
+
+schema_version: 1
+profile: REAL
+sensor_only: true
+sensor_rig: "configs/sensors/real_car_v1.yaml"
+
+simulation:
+  npc_count: 10
+  lights_enabled: true
+  dt_s: 0.05
+  rate_hz: 20.0
+
+perception:
+  object_source: pointpillars
+  imm_tracker: true
+  perception_health: true
+  vru_caution: true
+  lane_kappa_max: 0.25 # [1/m]
+  so_opts:
+    long_map_lane: true
+    light_strip: true
+    pp_det: true
+    parallel: true
+
+localization:
+  so_opts:
+    gnss_bias: true
+    ekf_robust: true
+    lidar_loc: true
+    async_loc: true
+
+prediction:
+  enabled: true
+  so_opts:
+    learned_pred: true
+
+planning:
+  lattice: true
+  j_kappa_cap: 2.5 # [m/s^3]
+
+control:
+  caution_after_cap: true
+  acc_auto_resume: true
+  safe_stop_recover_s: 3.0 # [s]
+
+safety:
+  so_opts:
+    rss: true
+
+# Model registry references (see models/manifest.yaml for sha256, license, and metrics).
+# Weights are stored outside git under ~/fvpc_models.
+models:
+  manifest: "models/manifest.yaml"
+  detection_3d_lidar:
+    id: "det-pointpillars-carla24-v1"
+    path: "~/fvpc_models/pointpillars/carla_ft.pth"
+  lane_segmentation:
+    id: "lane-unet_r18-carla-v1"
+    path: "~/fvpc_models/lane/unet_r18.pth"
+  trajectory_prediction:
+    id: "pred-mtr_lite-carla-v1"
+    path: "~/fvpc_models/pred/mtr_lite.pth"
+
+# Strangler-Fig native implementation switches (CPP_RUST_MIGRATION.md §2.5).
+# Default is "python" until C++/Rust parity and CARLA G5 gates pass.
+native:
+  rss: python # python | native
+  longitudinal: python # python | native
+  lateral_mpc: python # python | native
+  lane_detector: python # python | native
+  pointpillars: python # python | native
+  ekf: python # python | native
+  lidar_loc: python # python | native
+  supervisor: python # python | native
+  monitors: python # python | native
+
+cli_flags_equivalent:
+  - "--sensor-only"
+  - "--lattice"
+  - "--perception-health"
+  - "--imm-tracker"
+  - "--vru-caution"
+  - "--j-kappa-cap"
+  - "2.5"
+  - "--lights"
+  - "--npc"
+  - "10"
+  - "--caution-after-cap"
+  - "--safe-stop-recover"
+  - "3.0"
+  - "--acc-auto-resume"
+  - "--lane-kappa-max"
+  - "0.25"
+  - "--so-opt"
+  - "gnss-bias"
+  - "--so-opt"
+  - "long-map-lane"
+  - "--so-opt"
+  - "light-strip"
+  - "--so-opt"
+  - "ekf-robust"
+  - "--so-opt"
+  - "lidar-loc"
+  - "--so-opt"
+  - "rss"
+  - "--so-opt"
+  - "pp-det"
+  - "--so-opt"
+  - "parallel"
+  - "--so-opt"
+  - "async-loc"
+  - "--so-opt"
+  - "learned-pred"

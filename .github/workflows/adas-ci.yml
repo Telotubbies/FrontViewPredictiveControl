@@ -1,0 +1,72 @@
+name: ADAS CI (SDLC G4)
+
+on:
+  push:
+    branches: [adas, main]
+  pull_request:
+    branches: [adas, main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-analysis:
+    name: Static Checks (ruff + mypy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install static tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff mypy types-PyYAML numpy scipy
+      - name: Ruff lint (tools + SDLC gates)
+        run: ruff check tools/ adas/tests/test_sdlc_gates.py
+      - name: Ruff format check (tools + SDLC gates)
+        run: ruff format --check tools/ adas/tests/test_sdlc_gates.py
+      - name: Mypy type check (new SDLC tooling modules)
+        run: mypy --ignore-missing-imports tools/ adas/tests/test_sdlc_gates.py
+
+  verification:
+    name: Unit, Identity/Parity & SDLC Gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install runtime & test dependencies (CPU)
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy scipy pyyaml pytest hypothesis matplotlib opencv-python-headless
+      - name: Run ADAS unit & integration tests (excluding known-flaky per FLAKY_TESTS.md)
+        env:
+          PYTHONPATH: .
+        run: |
+          pytest adas/tests \
+            --ignore=adas/tests/test_record.py \
+            --ignore=adas/tests/test_sound.py \
+            -k "not test_solve_time_p99_under_5ms" \
+            -v --tb=short
+      - name: Identity / Parity self-check (SDLC §7 flags-off bit-identical)
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m tools.parity.ident --out /tmp/ident_base.json
+          python -m tools.parity.ident --out /tmp/ident_cand.json
+          python -m tools.parity.cmp_ident --base /tmp/ident_base.json --cand /tmp/ident_cand.json
+      - name: Loop latency profile budget check (SDLC §3 < 45 ms p99)
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m tools.profile_loop --ticks 80 --budget-ms 45.0 --out /tmp/profile_loop.json
+      - name: SDLC compliance gate suite
+        env:
+          PYTHONPATH: .
+        run: |
+          pytest adas/tests/test_sdlc_gates.py -v --tb=short

@@ -1,0 +1,10 @@
+[package]
+name = "adas-supervisor"
+description = "Table-driven ADAS supervisor statechart and hysteresis timers (port of adas/supervisor)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]

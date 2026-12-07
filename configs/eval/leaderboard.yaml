@@ -1,0 +1,40 @@
+# CARLA Leaderboard Evaluation Configuration
+# Grounded in docs/process/SDLC.md §3 & §8, adas/eval/leaderboard.py, and adas/eval/routes_v1.json.
+
+schema_version: 1
+simulator: "CARLA 1.0"
+carla_flags:
+  - "-RenderOffScreen"
+  - "-nosound"
+  - "-quality-level=Low"
+
+routes:
+  manifest: "adas/eval/routes_v1.json"
+  total_routes: 40
+  non_holdout_count: 36 # development & G5 validation
+  holdout_count: 4 # release-only (G6); never tuned on afterwards
+  holdout_policy: "release_only"
+  smoke_routes:
+    - "Town01_s42"
+    - "Town04_s99"
+    - "Town05_s18"
+    - "Town10_s129"
+
+configs:
+  - name: SIM
+    stack_config: "configs/stack/sim.yaml"
+    role: "upper_reference"
+  - name: REAL
+    stack_config: "configs/stack/real.yaml"
+    role: "sensor_only_target"
+
+# Acceptance thresholds (SDLC §3 & adas/eval/leaderboard.py).
+# Thresholds are never lowered to pass; misses are reported as misses.
+acceptance_thresholds:
+  collisions: 0
+  red_lights: 0
+  ds_ratio_min: 0.9 # REAL Driving Score >= 0.9 * SIM baseline
+  completion_min: 0.9 # route completion >= 90%
+  loop_p99_ms_max: 45.0 # 20 Hz real-time budget (< 45 ms p99; stretch < 25 ms)
+  comfort_jerk_max_mps3: 2.5
+  comfort_frac_min: 0.95

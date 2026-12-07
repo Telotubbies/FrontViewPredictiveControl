@@ -1,0 +1,10 @@
+[package]
+name = "adas-monitors"
+description = "Runtime safety monitors M1-M9, fault latches, and health aggregation (port of adas/safety/monitors.py and loc_monitor.py)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
