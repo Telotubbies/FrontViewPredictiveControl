@@ -1,0 +1,76 @@
+# Reproducible CARLA Data Collection Recipe
+# Provenance: Created per docs/process/SDLC.md §9 (Dataset recipe in data/recipes/<name>.yaml).
+# Matches adas/train/collect.py, adas/carla_bridge/sensors.py, adas/eval/routes_v1.json,
+# and docs/design/TRAINING.md.
+
+recipe_id: carla_det_v1
+provenance:
+  sdlc_section: "docs/process/SDLC.md#9-ml-lifecycle-mlops"
+  collector_script: "adas/train/collect.py"
+  sensor_config: "adas/carla_bridge/sensors.py::SensorConfig"
+  eval_routes_exclusion: "adas/eval/routes_v1.json"
+  design_doc: "docs/design/TRAINING.md"
+
+simulator:
+  version: "CARLA 1.0"
+  flags: "-RenderOffScreen -nosound -quality-level=Low"
+  dt_s: 0.05 # 20 Hz simulation tick
+  record_every_ticks: 4 # 5 Hz multi-modal record rate
+
+output:
+  root: "~/fvpc_data/det"
+  pattern: "<town>_s<seed>"
+  modalities:
+    - "lidar/NNNNN.npz"   # float16 points + 3D boxes (<= 70 m, sensor frame) + ego world pose
+    - "rgb/NNNNN.jpg"     # front RGB (1280x720, JPEG q=90)
+    - "seg/NNNNN.png"     # semantic segmentation (tag 24 = road lines)
+    - "lanes/NNNNN.npz"   # HD-map lane centre lines (2 m spacing, 0..90 m ahead)
+    - "lights/NNNNN.npz"  # traffic-light head boxes + state (<= 70 m)
+    - "tracks.npz"        # 20 Hz actor pose + velocity (<= 120 m)
+    - "meta.json"
+
+collection:
+  towns:
+    - Town01_Opt
+    - Town02_Opt
+    - Town03_Opt
+    - Town04_Opt
+    - Town05_Opt
+    - Town10HD_Opt
+  seeds_per_town: [101, 102, 103, 104]
+  total_drives: 24
+  seconds_per_drive: 120.0
+  npc_vehicles: 40
+  walkers: 25
+  weather_presets: # WEATHERS[seed % len(WEATHERS)] in adas/train/collect.py
+    - CloudyNoon
+    - WetNoon
+    - SoftRainNoon
+    - ClearSunset
+    - WetCloudySunset
+    - CloudySunset
+    - MidRainyNoon
+    - ClearNight
+  spawn_policy:
+    exclude_eval_spawns: true
+    exclude_holdout_routes: true
+    note: "eval_spawns(town) excludes all spawn and end_spawn indices from adas/eval/routes_v1.json."
+
+sensors:
+  rgb_and_seg:
+    width: 1280
+    height: 720
+    fov_deg: 90.0
+    mount_x_m: 1.5
+    mount_z_m: 1.6
+  lidar:
+    channels: 32
+    range_m: 80.0
+    points_per_second: 600000
+    rotation_frequency_hz: 20.0
+    mount_z_m: 2.0
+
+split:
+  strategy: by_drive
+  rule: "every 5th drive (sorted) is validation; no random frame split"
+  truth_usage: "offline labels only (never online REAL input)"
